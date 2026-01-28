@@ -38,6 +38,9 @@ type MetricsStore struct {
 	// metric families, containing a slice of metrics. It's a pointer so cloned stores can
 	// safely share the same backing storage without copying or mutating it.
 	metrics *sync.Map
+	// families points to a sync.Map indexed by Kubernetes object id, containing
+	// the generated metric families of the object, for Export.
+	families *sync.Map
 
 	// lastResourceVersion points to a string containing the last resource version seen.
 	// It's a pointer so cloned stores can safely share the same resource version.
@@ -107,6 +110,7 @@ func NewMetricsStore(headers []string, generateFunc func(any) []metric.FamilyInt
 		headersTextPlain:      headersTextPlain,
 		metricNames:           metricNames,
 		metrics:               &sync.Map{},
+		families:              &sync.Map{},
 		lastResourceVersion:   &rv,
 		lastResourceVersionMu: &sync.RWMutex{},
 	}
@@ -145,6 +149,7 @@ func (s *MetricsStore) Add(obj any) error {
 	// when --object-limit is set, so no per-object bookkeeping is skipped here.
 	if r, ok := obj.(*renderedObject); ok {
 		s.metrics.Store(r.uid, r.wait())
+		s.families.Store(r.uid, r.generated)
 		return nil
 	}
 
@@ -165,6 +170,7 @@ func (s *MetricsStore) Add(obj any) error {
 	families := s.generateMetricsFunc(obj)
 
 	s.metrics.Store(o.GetUID(), renderFamilies(families))
+	s.families.Store(o.GetUID(), families)
 
 	return nil
 }
@@ -269,6 +275,7 @@ func (s *MetricsStore) Delete(obj any) error {
 
 	s.setLastResourceVersion(o.GetResourceVersion())
 
+	s.families.Delete(o.GetUID())
 	if _, loaded := s.metrics.LoadAndDelete(o.GetUID()); loaded && s.objectLimit > 0 {
 		s.objectCount--
 	}
@@ -322,6 +329,7 @@ func (s *MetricsStore) Replace(list []any, resourceVersion string) error {
 			kept++
 		} else {
 			s.metrics.Delete(key)
+			s.families.Delete(key)
 		}
 		return true
 	})
@@ -425,7 +433,8 @@ func (s *MetricsStore) renderAsync(uid types.UID, obj any) *renderedObject {
 		// from would have.
 		defer utilruntime.HandleCrash()
 		defer func() { <-renderSlots }()
-		r.families = renderFamilies(s.generateMetricsFunc(obj))
+		r.generated = s.generateMetricsFunc(obj)
+		r.families = renderFamilies(r.generated)
 	})
 	return r
 }
@@ -435,8 +444,9 @@ func (s *MetricsStore) renderAsync(uid types.UID, obj any) *renderedObject {
 type renderedObject struct {
 	uid types.UID
 	wg  sync.WaitGroup
-	// families is set once wg is done.
-	families [][]byte
+	// families and generated are set once wg is done.
+	families  [][]byte
+	generated []metric.FamilyInterface
 }
 
 // wait blocks until the object is rendered and returns its families.
@@ -461,4 +471,14 @@ func (s *MetricsStore) setLastResourceVersion(rv string) {
 	s.lastResourceVersionMu.Lock()
 	defer s.lastResourceVersionMu.Unlock()
 	*s.lastResourceVersion = rv
+}
+
+// Export exports the metrics in the store.
+func (s *MetricsStore) Export() [][]metric.FamilyInterface {
+	var allFamilies [][]metric.FamilyInterface
+	s.families.Range(func(_, value any) bool {
+		allFamilies = append(allFamilies, value.([]metric.FamilyInterface))
+		return true
+	})
+	return allFamilies
 }

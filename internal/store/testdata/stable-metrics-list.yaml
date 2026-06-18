@@ -971,6 +971,8 @@
     - uid
     - owner_kind
     - owner_name
+    - owner_api_version
+    - owner_api_group
     - owner_is_controller
 - name: kube_pod_restart_policy
   help: Describes the restart policy in use by this pod.

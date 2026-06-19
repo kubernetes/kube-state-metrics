@@ -54,6 +54,8 @@ func podMetricFamilies(allowAnnotationsList, allowLabelsList []string) []generat
 		createPodContainerInfoFamilyGenerator(),
 		createPodContainerResourceLimitsFamilyGenerator(),
 		createPodContainerResourceRequestsFamilyGenerator(),
+		createPodContainerStatusResourceLimitsFamilyGenerator(),
+		createPodContainerStatusResourceRequestsFamilyGenerator(),
 		createPodContainerStateStartedFamilyGenerator(),
 		createPodContainerStatusLastTerminatedReasonFamilyGenerator(),
 		createPodContainerStatusLastTerminatedExitCodeFamilyGenerator(),
@@ -260,6 +262,48 @@ func containerResourceMetrics(containers []v1.Container, resources func(v1.Resou
 	return ms
 }
 
+func createPodContainerStatusResourceLimitsFamilyGenerator() generator.FamilyGenerator {
+	return *generator.NewFamilyGeneratorWithStability(
+		"kube_pod_container_status_resource_limits",
+		"The limit resources currently allocated to a container",
+		metric.Gauge,
+		basemetrics.ALPHA,
+		"",
+		wrapPodFunc(func(p *v1.Pod) *metric.Family {
+			return &metric.Family{
+				Metrics: containerResourceMetrics(containerStatusResources(p.Status.ContainerStatuses), func(r v1.ResourceRequirements) v1.ResourceList { return r.Limits }, []string{"node"}, []string{p.Spec.NodeName}),
+			}
+		}),
+	)
+}
+
+func createPodContainerStatusResourceRequestsFamilyGenerator() generator.FamilyGenerator {
+	return *generator.NewFamilyGeneratorWithStability(
+		"kube_pod_container_status_resource_requests",
+		"The request resources currently allocated to a container",
+		metric.Gauge,
+		basemetrics.ALPHA,
+		"",
+		wrapPodFunc(func(p *v1.Pod) *metric.Family {
+			return &metric.Family{
+				Metrics: containerResourceMetrics(containerStatusResources(p.Status.ContainerStatuses), func(r v1.ResourceRequirements) v1.ResourceList { return r.Requests }, []string{"node"}, []string{p.Spec.NodeName}),
+			}
+		}),
+	)
+}
+
+// containerStatusResources returns the containers whose status reports their
+// resources, with those resources, so that containerResourceMetrics can
+// report them like the ones in the spec.
+func containerStatusResources(statuses []v1.ContainerStatus) []v1.Container {
+	containers := make([]v1.Container, 0, len(statuses))
+	for _, cs := range statuses {
+		if cs.Resources != nil {
+			containers = append(containers, v1.Container{Name: cs.Name, Resources: *cs.Resources})
+		}
+	}
+	return containers
+}
 func createPodContainerStateStartedFamilyGenerator() generator.FamilyGenerator {
 	containerStateStartedLabelKeys := []string{"container"}
 

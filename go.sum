@@ -911,12 +911,12 @@ inet.af/netaddr v0.0.0-20230525184311-b8eac61e914a h1:1XCVEdxrvL6c0TGOhecLuB7U9z
 inet.af/netaddr v0.0.0-20230525184311-b8eac61e914a/go.mod h1:e83i32mAQOW1LAqEIweALsuK2Uw4mhQadA5r7b0Wobo=
 k8s.io/api v0.37.4 h1:nsUhFkIZbo2sAv1lssWDFpB340LFBkdHbYrkvDBTD50=
 k8s.io/api v0.37.4/go.mod h1:9pfOu8zQ0AkAGy8FFp3cileSGRUrrcuwgq3Rrt6kZUU=
-k8s.io/apiextensions-apiserver v0.37.0 h1:zRMQ3+/LIE5oZ0tVvXwYHC+dIkSP5cjNWju7AZU1LOI=
-k8s.io/apiextensions-apiserver v0.37.0/go.mod h1:HU0PfSBwchHL5iDau6jjt9zU6ryWkDDlaVUiq91NK80=
+k8s.io/apiextensions-apiserver v0.37.4 h1:hEf2Z3uoEycl6g+eSRmh9cx+z+S71HSVfzQRmgko48c=
+k8s.io/apiextensions-apiserver v0.37.4/go.mod h1:T/3jtmcTvJ+6GcWYaTteqrV52BxFQNtd9mvXAifOvXo=
 k8s.io/apimachinery v0.37.4 h1:3Rljh1RoRMWTDya7/vk7vK/7zlpatNpppTJxqktk6gs=
 k8s.io/apimachinery v0.37.4/go.mod h1:ochKhHwssTiiYVKb6zq5Y2QgPEob2IwB1J/TvEzgfwo=
-k8s.io/apiserver v0.37.0 h1:TXg7OxsOWrAH8J4Zi/gBAZuMw1Dfdd+6cca2h4qjRqo=
-k8s.io/apiserver v0.37.0/go.mod h1:OddHDF4gy9qyIb8o/3+qaeP6S0vEObWLgOygVqXksv0=
+k8s.io/apiserver v0.37.4 h1:NLb5TsZCScPD542+7YQg0OFv/T2BAGUWQ3TcB8DHX5M=
+k8s.io/apiserver v0.37.4/go.mod h1:uGYUaYOn1l9rtsBQQndpo3JVsENNbSYQ0sR+6F9YtMo=
 k8s.io/client-go v0.37.4 h1:7fEnnYp25zR/fRg352GxRaXC5j6UDtSGTVyfJCwax6Q=
 k8s.io/client-go v0.37.4/go.mod h1:auVTglYR+2XxepIHqEFue8WSmUQhqwMfTb2gtFEaf+M=
 k8s.io/component-base v0.37.4 h1:7U3tZwn/beJPctAUFOC4qEETdVWW0zUR8cQFr8j0/tI=

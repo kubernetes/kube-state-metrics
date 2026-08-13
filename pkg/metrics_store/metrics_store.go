@@ -18,6 +18,7 @@ package metricsstore
 
 import (
 	"runtime"
+	"strings"
 	"sync"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -59,6 +60,14 @@ type MetricsStore struct {
 	headersOpenMetrics []string
 	headersTextPlain   []string
 	metricNames        []string
+	// metricHelp holds the help text declared by each header, indexed the same
+	// way as headers, so exporters that carry a description can recover it
+	// without re-parsing the header on every collection.
+	metricHelp []string
+
+	// retainFamilies keeps the generated families for Export in addition to
+	// their rendered bytes. Only the OTLP exporter needs them, see Add.
+	retainFamilies bool
 
 	// objectLimit is the maximum number of objects kept in the store, 0 means
 	// no limit. objectCount tracks the number of objects currently stored and
@@ -99,16 +108,27 @@ func WithReplaceHook(f func()) Option {
 	}
 }
 
+// WithFamilyRetention makes the store keep the generated metric families in
+// addition to their rendered bytes, so they can be read back via Export. It
+// costs memory proportional to the whole object graph, so only enable it when
+// something consumes Export.
+func WithFamilyRetention(retain bool) Option {
+	return func(s *MetricsStore) {
+		s.retainFamilies = retain
+	}
+}
+
 // NewMetricsStore returns a new MetricsStore
 func NewMetricsStore(headers []string, generateFunc func(any) []metric.FamilyInterface, opts ...Option) *MetricsStore {
 	rv := ""
-	headersOpenMetrics, headersTextPlain, metricNames := precomputeHeaders(headers)
+	headersOpenMetrics, headersTextPlain, metricNames, metricHelp := precomputeHeaders(headers)
 	s := &MetricsStore{
 		generateMetricsFunc:   generateFunc,
 		headers:               headers,
 		headersOpenMetrics:    headersOpenMetrics,
 		headersTextPlain:      headersTextPlain,
 		metricNames:           metricNames,
+		metricHelp:            metricHelp,
 		metrics:               &sync.Map{},
 		families:              &sync.Map{},
 		lastResourceVersion:   &rv,
@@ -124,18 +144,44 @@ func NewMetricsStore(headers []string, generateFunc func(any) []metric.FamilyInt
 // rewritten header for both exposition formats plus the metric name it declares.
 // SanitizeHeaders runs on every scrape and would otherwise redo this work per
 // header, per store, per request.
-func precomputeHeaders(headers []string) (headersOpenMetrics, headersTextPlain, metricNames []string) {
+func precomputeHeaders(headers []string) (headersOpenMetrics, headersTextPlain, metricNames, metricHelp []string) {
 	headersOpenMetrics = make([]string, len(headers))
 	headersTextPlain = make([]string, len(headers))
 	metricNames = make([]string, len(headers))
+	metricHelp = make([]string, len(headers))
 	for i, h := range headers {
 		mName, rHeaderOM := parseHeaderStatic(h, false)
 		_, rHeaderText := parseHeaderStatic(h, true)
 		headersOpenMetrics[i] = rHeaderOM
 		headersTextPlain[i] = rHeaderText
 		metricNames[i] = mName
+		metricHelp[i] = helpFromHeader(h)
 	}
-	return headersOpenMetrics, headersTextPlain, metricNames
+	return headersOpenMetrics, headersTextPlain, metricNames, metricHelp
+}
+
+// FamilyHelp returns the help text of each metric family, indexed the same way
+// as the families returned by Export.
+func (s *MetricsStore) FamilyHelp() []string {
+	return s.metricHelp
+}
+
+// helpFromHeader returns the help text of a "# HELP <name> <help>" line, or the
+// empty string if the header does not declare one.
+func helpFromHeader(header string) string {
+	if !strings.HasPrefix(header, helpPrefix) {
+		return ""
+	}
+	rest := header[len(helpPrefix):]
+	sp := strings.IndexByte(rest, ' ')
+	if sp < 0 {
+		return ""
+	}
+	rest = rest[sp+1:]
+	if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
+		rest = rest[:nl]
+	}
+	return rest
 }
 
 // Implementing k8s.io/client-go/tools/cache.Store interface
@@ -149,7 +195,9 @@ func (s *MetricsStore) Add(obj any) error {
 	// when --object-limit is set, so no per-object bookkeeping is skipped here.
 	if r, ok := obj.(*renderedObject); ok {
 		s.metrics.Store(r.uid, r.wait())
-		s.families.Store(r.uid, r.generated)
+		if s.retainFamilies {
+			s.families.Store(r.uid, r.generated)
+		}
 		return nil
 	}
 
@@ -170,7 +218,13 @@ func (s *MetricsStore) Add(obj any) error {
 	families := s.generateMetricsFunc(obj)
 
 	s.metrics.Store(o.GetUID(), renderFamilies(families))
-	s.families.Store(o.GetUID(), families)
+	// Keeping the families alive retains the whole generated object graph,
+	// every Metric with its label slices, for as long as the object is in the
+	// store, on top of the rendered bytes that WriteAll serves. Only Export
+	// needs them.
+	if s.retainFamilies {
+		s.families.Store(o.GetUID(), families)
+	}
 
 	return nil
 }
@@ -433,8 +487,11 @@ func (s *MetricsStore) renderAsync(uid types.UID, obj any) *renderedObject {
 		// from would have.
 		defer utilruntime.HandleCrash()
 		defer func() { <-renderSlots }()
-		r.generated = s.generateMetricsFunc(obj)
-		r.families = renderFamilies(r.generated)
+		generated := s.generateMetricsFunc(obj)
+		r.families = renderFamilies(generated)
+		if s.retainFamilies {
+			r.generated = generated
+		}
 	})
 	return r
 }
@@ -444,8 +501,10 @@ func (s *MetricsStore) renderAsync(uid types.UID, obj any) *renderedObject {
 type renderedObject struct {
 	uid types.UID
 	wg  sync.WaitGroup
-	// families and generated are set once wg is done.
-	families  [][]byte
+	// families is set once wg is done.
+	families [][]byte
+	// generated holds the families for Export, if the store retains them. It
+	// is set once wg is done.
 	generated []metric.FamilyInterface
 }
 
@@ -473,8 +532,15 @@ func (s *MetricsStore) setLastResourceVersion(rv string) {
 	*s.lastResourceVersion = rv
 }
 
-// Export exports the metrics in the store.
+// Export returns the metric families of every object in the store, one slice
+// per object. It returns nothing unless the store was built with
+// WithFamilyRetention.
+//
+// The returned families alias live store state and must not be mutated.
 func (s *MetricsStore) Export() [][]metric.FamilyInterface {
+	if !s.retainFamilies {
+		return nil
+	}
 	var allFamilies [][]metric.FamilyInterface
 	s.families.Range(func(_, value any) bool {
 		allFamilies = append(allFamilies, value.([]metric.FamilyInterface))

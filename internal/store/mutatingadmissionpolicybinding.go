@@ -85,12 +85,14 @@ var (
 	}
 )
 
-func createMutatingAdmissionPolicyBindingListWatch(kubeClient clientset.Interface, _ string, _ string) cache.ListerWatcher {
+func createMutatingAdmissionPolicyBindingListWatch(kubeClient clientset.Interface, _ string, _ string, labelSelector string) cache.ListerWatcher {
 	return &cache.ListWatch{
 		ListFunc: func(opts metav1.ListOptions) (runtime.Object, error) {
+			opts.LabelSelector = labelSelector
 			return kubeClient.AdmissionregistrationV1().MutatingAdmissionPolicyBindings().List(context.TODO(), opts)
 		},
 		WatchFunc: func(opts metav1.ListOptions) (watch.Interface, error) {
+			opts.LabelSelector = labelSelector
 			return kubeClient.AdmissionregistrationV1().MutatingAdmissionPolicyBindings().Watch(context.TODO(), opts)
 		},
 	}

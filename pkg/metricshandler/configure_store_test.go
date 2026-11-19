@@ -50,6 +50,7 @@ func (s *stubStoreBuilder) WithEnabledResources([]string) error {
 }
 func (s *stubStoreBuilder) WithNamespaces(options.NamespaceList) {}
 func (s *stubStoreBuilder) WithFieldSelectorFilter(string)       {}
+func (s *stubStoreBuilder) WithLabelSelectorFilter(string) error { return nil }
 func (s *stubStoreBuilder) WithSharding(shard int32, totalShards int) {
 	s.shard, s.totalShards = shard, totalShards
 }

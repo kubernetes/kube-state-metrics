@@ -186,6 +186,10 @@ func RunKubeStateMetrics(ctx context.Context, opts *options.Options) error {
 		}
 	}
 
+	if err := storeBuilder.WithLabelSelectorFilter(opts.LabelSelector); err != nil {
+		return err
+	}
+
 	sLogger := slog.New(logr.ToSlogHandler(klog.Background()))
 
 	if opts.AutoGoMemlimit {

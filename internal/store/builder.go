@@ -40,6 +40,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	clientset "k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/klog/v2"
@@ -80,6 +81,7 @@ type Builder struct {
 	utilOptions                   *options.Options
 	// namespaceFilter is inside fieldSelectorFilter
 	fieldSelectorFilter string
+	labelSelectorFilter string
 	namespaces          options.NamespaceList
 	// enabledResourcesMu guards enabledResources, which WithEnabledResources
 	// appends to from the custom resource discovery goroutine while Build reads
@@ -165,6 +167,17 @@ func isCustomResourceEnabledName(name string) bool {
 // WithFieldSelectorFilter sets the fieldSelector property of a Builder.
 func (b *Builder) WithFieldSelectorFilter(fieldSelectorFilter string) {
 	b.fieldSelectorFilter = fieldSelectorFilter
+}
+
+// WithLabelSelectorFilter restricts collected objects by their metadata labels.
+// It must be configured before building stores.
+func (b *Builder) WithLabelSelectorFilter(selector string) error {
+	parsed, err := labels.Parse(selector)
+	if err != nil {
+		return fmt.Errorf("invalid label selector %q: %w", selector, err)
+	}
+	b.labelSelectorFilter = parsed.String()
+	return nil
 }
 
 // WithNamespaces sets the namespaces property of a Builder.
@@ -626,11 +639,11 @@ func (b *Builder) buildIngressClassStores() []cache.Store {
 func (b *Builder) buildClusterScopedStores(
 	metricFamilies []generator.FamilyGenerator,
 	expectedType any,
-	listWatchFunc func(kubeClient clientset.Interface, ns string, fieldSelector string) cache.ListerWatcher,
+	listWatchFunc func(kubeClient clientset.Interface, ns string, fieldSelector string, labelSelector string) cache.ListerWatcher,
 	useAPIServerCache bool, objectLimit int64,
 ) []cache.Store {
-	clusterScopedListWatch := func(kubeClient clientset.Interface, _ string, fieldSelector string) cache.ListerWatcher {
-		return listWatchFunc(kubeClient, v1.NamespaceAll, fieldSelector)
+	clusterScopedListWatch := func(kubeClient clientset.Interface, _ string, fieldSelector string, labelSelector string) cache.ListerWatcher {
+		return listWatchFunc(kubeClient, v1.NamespaceAll, fieldSelector, labelSelector)
 	}
 
 	originalNamespaces := b.namespaces
@@ -643,7 +656,7 @@ func (b *Builder) buildClusterScopedStores(
 func (b *Builder) buildStores(
 	metricFamilies []generator.FamilyGenerator,
 	expectedType any,
-	listWatchFunc func(kubeClient clientset.Interface, ns string, fieldSelector string) cache.ListerWatcher,
+	listWatchFunc func(kubeClient clientset.Interface, ns string, fieldSelector string, labelSelector string) cache.ListerWatcher,
 	useAPIServerCache bool, objectLimit int64,
 ) []cache.Store {
 	metricFamilies = generator.FilterFamilyGenerators(b.familyGeneratorFilter, metricFamilies)
@@ -659,7 +672,10 @@ func (b *Builder) buildStores(
 		if b.fieldSelectorFilter != "" {
 			klog.InfoS("FieldSelector is used", "fieldSelector", b.fieldSelectorFilter)
 		}
-		listWatcher := listWatchFunc(b.kubeClient, v1.NamespaceAll, b.fieldSelectorFilter)
+		if b.labelSelectorFilter != "" {
+			klog.InfoS("LabelSelector is used", "labelSelector", b.labelSelectorFilter)
+		}
+		listWatcher := listWatchFunc(b.kubeClient, v1.NamespaceAll, b.fieldSelectorFilter, b.labelSelectorFilter)
 		b.startReflector(expectedType, store, listWatcher, useAPIServerCache, objectLimit, b.kubeClient)
 		return []cache.Store{store}
 	}
@@ -674,7 +690,7 @@ func (b *Builder) buildStores(
 		if b.fieldSelectorFilter != "" {
 			klog.InfoS("FieldSelector is used", "fieldSelector", b.fieldSelectorFilter)
 		}
-		listWatcher := listWatchFunc(b.kubeClient, ns, b.fieldSelectorFilter)
+		listWatcher := listWatchFunc(b.kubeClient, ns, b.fieldSelectorFilter, b.labelSelectorFilter)
 		b.startReflector(expectedType, store, listWatcher, useAPIServerCache, objectLimit, b.kubeClient)
 		stores = append(stores, store)
 	}
@@ -686,7 +702,7 @@ func (b *Builder) buildStores(
 func (b *Builder) buildCustomResourceStores(resourceName string,
 	metricFamilies []generator.FamilyGenerator,
 	expectedType any,
-	listWatchFunc func(customResourceClient any, ns string, fieldSelector string) cache.ListerWatcher,
+	listWatchFunc func(customResourceClient any, ns string, fieldSelector string, labelSelector string) cache.ListerWatcher,
 	useAPIServerCache bool, objectLimit int64,
 ) []cache.Store {
 	metricFamilies = generator.FilterFamilyGenerators(b.familyGeneratorFilter, metricFamilies)
@@ -719,7 +735,7 @@ func (b *Builder) buildCustomResourceStores(resourceName string,
 		if b.fieldSelectorFilter != "" {
 			klog.InfoS("FieldSelector is used", "fieldSelector", b.fieldSelectorFilter)
 		}
-		listWatcher := listWatchFunc(customResourceClient, v1.NamespaceAll, b.fieldSelectorFilter)
+		listWatcher := listWatchFunc(customResourceClient, v1.NamespaceAll, b.fieldSelectorFilter, b.labelSelectorFilter)
 		b.startReflector(expectedType, store, listWatcher, useAPIServerCache, objectLimit, customResourceClient)
 		return []cache.Store{store}
 	}
@@ -732,7 +748,7 @@ func (b *Builder) buildCustomResourceStores(resourceName string,
 			b.objectLimitOption(expectedType, objectLimit),
 		)
 		klog.InfoS("FieldSelector is used", "fieldSelector", b.fieldSelectorFilter)
-		listWatcher := listWatchFunc(customResourceClient, ns, b.fieldSelectorFilter)
+		listWatcher := listWatchFunc(customResourceClient, ns, b.fieldSelectorFilter, b.labelSelectorFilter)
 		b.startReflector(expectedType, store, listWatcher, useAPIServerCache, objectLimit, customResourceClient)
 		stores = append(stores, store)
 	}

@@ -284,6 +284,7 @@ func TestDefaultCollectorMetricsAvailable(t *testing.T) {
 		"clusterrolebinding":    true,
 		"clustertrustbundle":    true,
 		"deviceclass":           true,
+		"devicetaintrule":       true,
 		"endpoint":              true,
 		"ingressclass":          true,
 		"resourceclaim":         true,

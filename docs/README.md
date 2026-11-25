@@ -72,6 +72,7 @@ See each file for specific documentation about the exposed metrics:
 * [ClusterRoleBinding Metrics](metrics/cluster/clusterrolebinding-metrics.md)
 * [ClusterTrustBundle Metrics](metrics/auth/clustertrustbundle-metrics.md)
 * [DeviceClass Metrics](metrics/extend/deviceclass-metrics.md)
+* [DeviceTaintRule Metrics](metrics/extend/devicetaintrule-metrics.md)
 * [EndpointSlice Metrics](metrics/service/endpointslice-metrics.md)
 * [IngressClass Metrics](metrics/service/ingressclass-metrics.md)
 * [ResourceClaim Metrics](metrics/extend/resourceclaim-metrics.md)

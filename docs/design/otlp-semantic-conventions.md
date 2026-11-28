@@ -1,0 +1,216 @@
+# OTLP export following the OpenTelemetry semantic conventions
+
+> [!NOTE]
+> Status: draft for review. Targets OpenTelemetry semantic conventions
+> [v1.45.0](https://github.com/open-telemetry/semantic-conventions/tree/v1.45.0/model/k8s).
+> Every cluster-state metric there is still at stability "development".
+
+## Goal
+
+`--otlp-mode=semconv` exports the same store the `/metrics` endpoint and
+`--otlp-mode=prometheus` (the default) read, shaped the way the OpenTelemetry
+semantic conventions for Kubernetes describe:
+
+* one OTLP resource per Kubernetes object, identified by resource attributes;
+* metric names, instruments and units from the conventions where they define
+  one;
+* object labels and annotations as resource attributes;
+* every other family passed through under its Prometheus name, on the object's
+  resource, so the mode loses no data.
+
+Only one mode runs at a time. Like the Prometheus mode, it reads the rendered
+families and keeps no extra state, so it costs no memory beyond one request.
+
+## Resources
+
+The export walks the store object by object; every object becomes a resource.
+Attributes:
+
+| Object | Resource attributes |
+|---|---|
+| any namespaced object | `k8s.namespace.name` |
+| Pod | `k8s.pod.name`, `k8s.pod.uid`, `k8s.node.name` (from `kube_pod_info`), the owner's `k8s.<kind>.name` (from `kube_pod_owner`, for ReplicaSet, StatefulSet, DaemonSet, Job, ReplicationController) |
+| Container | the pod's attributes plus `k8s.container.name` (init containers alike; names are unique within a pod) |
+| Node | `k8s.node.name`, `k8s.node.uid` |
+| Namespace | `k8s.namespace.name` |
+| Deployment, ReplicaSet, ReplicationController, StatefulSet, DaemonSet, Job, CronJob, HPA, ResourceQuota, PersistentVolumeClaim, PersistentVolume, Service | `k8s.<kind>.name`, `k8s.<kind>.uid` |
+| Custom resources (custom-resource-state) | `k8s.namespace.name` when namespaced; the family's own labels otherwise |
+
+Resource attributes are taken from the labels of the object's rendered lines
+(`namespace`, `pod`, `uid`, `container`, `node`, …), which every family carries,
+and are removed from the data points' attributes. Container-level lines (those
+with a `container` label) go to a resource for that container.
+
+The `service.*` attributes of the Prometheus mode stay on every resource, so
+each shard remains identifiable.
+
+### Labels and annotations
+
+`kube_<kind>_labels` and `kube_<kind>_annotations` become
+`k8s.<kind>.label.<key>` and `k8s.<kind>.annotation.<key>` resource attributes,
+for the kinds the conventions define them for (pod, node, namespace,
+deployment, replicaset, statefulset, daemonset, job, cronjob, PV, PVC,
+service). They are only present for labels and annotations the existing
+`--metric-labels-allowlist` and `--metric-annotations-allowlist` select. See
+[open question 1](#open-questions) on the key names.
+
+### Info families
+
+`kube_<kind>_info` families become resource attributes where the conventions
+name one (`kube_pod_info{node}` → `k8s.node.name`, `kube_pod_info{pod_ip}` →
+`k8s.pod.ip`); their other labels pass through as a `kube_<kind>_info` data
+point on the resource.
+
+## Metric mapping
+
+UDC = UpDownCounter (a non-monotonic cumulative sum). "{state} per value" means
+one data point per enumerated value, 1 for the current one and 0 for the rest.
+
+### Pod and container
+
+| kube-state-metrics family | OTel metric | Instrument, unit | Attributes / conversion |
+|---|---|---|---|
+| `kube_pod_status_phase{phase}` | `k8s.pod.status.phase` | UDC, `{pod}` | `k8s.pod.status.phase` = phase |
+| `kube_pod_status_reason{reason}` | `k8s.pod.status.reason` | UDC, `{pod}` | `k8s.pod.status.reason` = reason |
+| `kube_pod_container_status_{running,waiting,terminated}` (and `kube_pod_init_container_…`) | `k8s.container.status.state` | UDC, `{container}` | `k8s.container.status.state` = `running` / `waiting` / `terminated`, from which family is 1 |
+| `kube_pod_container_status_waiting_reason{reason}`, `kube_pod_container_status_terminated_reason{reason}` (and init) | `k8s.container.status.reason` | UDC, `{container}` | `k8s.container.status.reason` = reason; see [open question 2](#open-questions) |
+| `kube_pod_container_status_ready` (and init) | `k8s.container.ready` | UDC, `{container}` | value as is |
+| `kube_pod_container_status_restarts_total` (and init) | `k8s.container.restart.count` | UDC, `{restart}` | value as is |
+| `kube_pod_container_resource_requests{resource="cpu"}` (and init) | `k8s.container.cpu.request.desired` | UDC, `{cpu}` | cores |
+| `kube_pod_container_resource_limits{resource="cpu"}` (and init) | `k8s.container.cpu.limit.desired` | UDC, `{cpu}` | cores |
+| `…_resource_requests{resource="memory"}` / `…_limits{resource="memory"}` | `k8s.container.memory.request.desired` / `.limit.desired` | UDC, `By` | bytes |
+| `…_resource_requests{resource="ephemeral_storage"}` / `…_limits` | `k8s.container.ephemeral_storage.request` / `.limit` | UDC, `By` | bytes |
+| `…_resource_requests{resource="storage"}` / `…_limits` | `k8s.container.storage.request` / `.limit` | UDC, `By` | bytes |
+| `…_resource_requests` / `…_limits` for other resources (hugepages, extended resources such as `nvidia.com/gpu`) | passed through | | |
+
+The conventions' `.desired` metrics are the container spec, which is what
+kube-state-metrics reports. Their `.current` metrics (the resources the
+container status reports after an in-place resize) and the pod-level
+`k8s.pod.{cpu,memory}.{request,limit}.*` metrics (the pod-level `resources`
+field) have no kube-state-metrics family and are not exported.
+
+### Node
+
+| kube-state-metrics family | OTel metric | Instrument, unit | Attributes / conversion |
+|---|---|---|---|
+| `kube_node_status_allocatable{resource="cpu"}` | `k8s.node.cpu.allocatable` | UDC, `{cpu}` | |
+| `kube_node_status_allocatable{resource="memory"}` | `k8s.node.memory.allocatable` | UDC, `By` | |
+| `kube_node_status_allocatable{resource="ephemeral_storage"}` | `k8s.node.ephemeral_storage.allocatable` | UDC, `By` | |
+| `kube_node_status_allocatable{resource="pods"}` | `k8s.node.pod.allocatable` | UDC, `{pod}` | |
+| `kube_node_status_allocatable` for other resources, `kube_node_status_capacity` | passed through | | |
+| `kube_node_status_condition{condition,status}` | `k8s.node.condition.status` | UDC, `{node}` | `k8s.node.condition.type` = condition, `k8s.node.condition.status` = status |
+
+### Namespace
+
+| kube-state-metrics family | OTel metric | Instrument, unit | Attributes / conversion |
+|---|---|---|---|
+| `kube_namespace_status_phase{phase}` | `k8s.namespace.phase` | UDC, `{namespace}` | `k8s.namespace.phase` = phase, lower-cased (`active`, `terminating`) |
+
+### Workloads
+
+| kube-state-metrics family | OTel metric | Instrument, unit |
+|---|---|---|
+| `kube_deployment_spec_replicas` | `k8s.deployment.pod.desired` | UDC, `{pod}` |
+| `kube_deployment_status_replicas_available` | `k8s.deployment.pod.available` | UDC, `{pod}` |
+| `kube_replicaset_spec_replicas` | `k8s.replicaset.pod.desired` | UDC, `{pod}` |
+| `kube_replicationcontroller_spec_replicas` | `k8s.replicationcontroller.pod.desired` | UDC, `{pod}` |
+| `kube_replicationcontroller_status_available_replicas` | `k8s.replicationcontroller.pod.available` | UDC, `{pod}` |
+| `kube_statefulset_replicas` | `k8s.statefulset.pod.desired` | UDC, `{pod}` |
+| `kube_statefulset_status_replicas_ready` | `k8s.statefulset.pod.ready` | UDC, `{pod}` |
+| `kube_statefulset_status_replicas_current` | `k8s.statefulset.pod.current` | UDC, `{pod}` |
+| `kube_statefulset_status_replicas_updated` | `k8s.statefulset.pod.updated` | UDC, `{pod}` |
+| `kube_statefulset_status_replicas_available` | `k8s.statefulset.pod.available` | UDC, `{pod}` |
+| `kube_daemonset_status_current_number_scheduled` | `k8s.daemonset.node.current_scheduled` | UDC, `{node}` |
+| `kube_daemonset_status_desired_number_scheduled` | `k8s.daemonset.node.desired_scheduled` | UDC, `{node}` |
+| `kube_daemonset_status_number_misscheduled` | `k8s.daemonset.node.misscheduled` | UDC, `{node}` |
+| `kube_daemonset_status_number_ready` | `k8s.daemonset.node.ready` | UDC, `{node}` |
+| `kube_job_status_active` | `k8s.job.pod.active` | UDC, `{pod}` |
+| `kube_job_status_failed` (summed over `reason`) | `k8s.job.pod.failed` | UDC, `{pod}` |
+| `kube_job_status_succeeded` | `k8s.job.pod.successful` | UDC, `{pod}` |
+| `kube_job_spec_completions` | `k8s.job.pod.desired_successful` | UDC, `{pod}` |
+| `kube_job_spec_parallelism` | `k8s.job.pod.max_parallel` | UDC, `{pod}` |
+| `kube_cronjob_status_active` | `k8s.cronjob.job.active` | UDC, `{job}` |
+
+### HorizontalPodAutoscaler
+
+| kube-state-metrics family | OTel metric | Instrument, unit | Attributes / conversion |
+|---|---|---|---|
+| `kube_horizontalpodautoscaler_status_desired_replicas` | `k8s.hpa.pod.desired` | UDC, `{pod}` | |
+| `kube_horizontalpodautoscaler_status_current_replicas` | `k8s.hpa.pod.current` | UDC, `{pod}` | |
+| `kube_horizontalpodautoscaler_spec_max_replicas` | `k8s.hpa.pod.max` | UDC, `{pod}` | |
+| `kube_horizontalpodautoscaler_spec_min_replicas` | `k8s.hpa.pod.min` | UDC, `{pod}` | |
+| `kube_horizontalpodautoscaler_spec_target_metric{metric_name="cpu", metric_target_type="utilization"}` | `k8s.hpa.metric.target.cpu.average_utilization` | Gauge, `1` | percent, as the conventions define it; `k8s.hpa.metric.type` = `ContainerResource` with `k8s.container.name` when the `container` label is set, else `Resource` |
+| `…{metric_name="cpu", metric_target_type="average"}` | `k8s.hpa.metric.target.cpu.average_value` | Gauge, `{cpu}` | as above |
+| `…{metric_name="cpu", metric_target_type="value"}` | `k8s.hpa.metric.target.cpu.value` | Gauge, `{cpu}` | as above |
+| other target metrics | passed through | | |
+
+### ResourceQuota
+
+`kube_resourcequota{resource, type}` maps by `resource`, with `type` (`hard` /
+`used`) choosing the `.hard` / `.used` metric:
+
+| `resource` | OTel metric | Unit | Attributes |
+|---|---|---|---|
+| `limits.cpu` | `k8s.resourcequota.cpu.limit.{hard,used}` | `{cpu}` | |
+| `cpu`, `requests.cpu` | `k8s.resourcequota.cpu.request.{hard,used}` | `{cpu}` | |
+| `limits.memory` | `k8s.resourcequota.memory.limit.{hard,used}` | `By` | |
+| `memory`, `requests.memory` | `k8s.resourcequota.memory.request.{hard,used}` | `By` | |
+| `limits.ephemeral-storage` | `k8s.resourcequota.ephemeral_storage.limit.{hard,used}` | `By` | |
+| `ephemeral-storage`, `requests.ephemeral-storage` | `k8s.resourcequota.ephemeral_storage.request.{hard,used}` | `By` | |
+| `requests.storage`, `<class>.storageclass.storage.k8s.io/requests.storage` | `k8s.resourcequota.storage.request.{hard,used}` | `By` | `k8s.storageclass.name` = class, when given |
+| `persistentvolumeclaims`, `<class>.storageclass.storage.k8s.io/persistentvolumeclaims` | `k8s.resourcequota.persistentvolumeclaim_count.{hard,used}` | `{persistentvolumeclaim}` | `k8s.storageclass.name` = class, when given |
+| `hugepages-<size>`, `requests.hugepages-<size>` | `k8s.resourcequota.hugepage_count.request.{hard,used}` | `{hugepage}` | `k8s.hugepage.size` = size |
+| `pods`, `services`, `count/<resource>`, other object counts | `k8s.resourcequota.object_count.{hard,used}` | `{object}` | `k8s.resourcequota.resource_name` = resource |
+
+All are UDCs.
+
+### Storage
+
+| kube-state-metrics family | OTel metric | Instrument, unit | Attributes / conversion |
+|---|---|---|---|
+| `kube_persistentvolumeclaim_status_phase{phase}` | `k8s.persistentvolumeclaim.status.phase` | UDC, `{persistentvolumeclaim}` | `k8s.persistentvolumeclaim.status.phase` = phase |
+| `kube_persistentvolumeclaim_resource_requests_storage_bytes` | `k8s.persistentvolumeclaim.storage.request` | UDC, `By` | |
+| `kube_persistentvolume_status_phase{phase}` | `k8s.persistentvolume.status.phase` | UDC, `{persistentvolume}` | `k8s.persistentvolume.status.phase` = phase |
+| `kube_persistentvolume_capacity_bytes` | `k8s.persistentvolume.storage.capacity` | UDC, `By` | |
+
+### Service
+
+| kube-state-metrics family | OTel metric | Instrument, unit | Attributes / conversion |
+|---|---|---|---|
+| `kube_service_status_load_balancer_ingress` | `k8s.service.load_balancer.ingress.count` | Gauge, `{ingress}` | the number of the service's ingress series |
+
+## Passed-through families
+
+Every family not mapped above keeps its Prometheus name, help and type (as in
+the Prometheus mode), and moves to its object's resource: the labels that
+became resource attributes are dropped from its data points. This covers most
+families, including all timestamps (`kube_pod_created`, …), the remaining
+`kube_*_info` labels, and every custom-resource-state family.
+
+## Not exported in this mode
+
+Conventions metrics without a kube-state-metrics source:
+`k8s.replicaset.pod.available`, `k8s.persistentvolumeclaim.storage.capacity`,
+`k8s.node.pid.limit`, `k8s.service.endpoint.count` (needs endpoint slices
+aggregated per service), the container `.current` and pod-level
+request/limit metrics, and the `.utilization` ones, which need usage data
+kube-state-metrics does not have. Adding families for the first two to
+kube-state-metrics would be a separate change, as it changes `/metrics`.
+
+## Open questions
+
+1. **Label and annotation keys.** kube-state-metrics renders label keys
+   sanitized for Prometheus (`label_app_kubernetes_io_name`), so the original
+   key (`app.kubernetes.io/name`) is not in the store. The options are to
+   export the sanitized key (`k8s.pod.label.app_kubernetes_io_name`), which
+   breaks the conventions' key format, or to also render the raw key, which
+   changes what the store keeps.
+2. **All values of an enumeration.** The conventions ask for a data point for
+   every value of `k8s.pod.status.reason`, `k8s.container.status.reason` and
+   the other state metrics, with 0 for all but the current one. kube-state-
+   metrics already does this for pod phase and pod status reason, but emits
+   only the current reason for container waiting and terminated reasons. The
+   export can add the 0 data points for the values the conventions list.
+3. **Schema URL.** Resources and the instrumentation scope declare
+   `https://opentelemetry.io/schemas/1.45.0`, so a later conventions version
+   can be adopted with a schema transformation rather than a silent rename.

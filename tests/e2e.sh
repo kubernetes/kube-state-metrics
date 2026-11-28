@@ -175,8 +175,7 @@ function test_otlp() {
 
     # Prometheus serves its OTLP receiver on the web port, under
     # /api/v1/otlp/v1/metrics. --otlp-endpoint takes a host and optional port
-    # only -- a path there fails exporter construction with "invalid port" --
-    # so the path goes to --otlp-url-path.
+    # only, so the path goes to --otlp-url-path.
     OTLP_ENDPOINT="prometheus.default.svc:9090"
     OTLP_URL_PATH="/api/v1/otlp/v1/metrics"
 

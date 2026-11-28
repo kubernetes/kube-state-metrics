@@ -29,6 +29,7 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/resource"
+	"k8s.io/apimachinery/pkg/util/wait"
 
 	"k8s.io/kube-state-metrics/v2/pkg/options"
 )
@@ -143,7 +144,7 @@ func TestRunOTLPExportExportsOnSyncAndOnShutdown(t *testing.T) {
 		return requests
 	}
 
-	store := newBenchStore(t, 10, 2)
+	store := newBenchStore(t, 0, 2)
 	h := newOTLPTestHandler(t, store)
 	h.opts = &options.Options{
 		EnableOTLPExport: true,
@@ -156,23 +157,32 @@ func TestRunOTLPExportExportsOnSyncAndOnShutdown(t *testing.T) {
 		OTLPCompression: "none",
 	}
 
+	// Poll fast, so the test need not wait for real poll intervals.
+	defer func(d time.Duration) { otlpSyncPollInterval = d }(otlpSyncPollInterval)
+	otlpSyncPollInterval = 10 * time.Millisecond
+
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- h.RunOTLPExport(ctx, nil) }()
 
-	time.Sleep(2 * otlpSyncPollInterval)
+	// Objects stored before the initial list completes, as Replace does,
+	// must not count as synced.
+	if err := store.Add(testPod("early")); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(10 * otlpSyncPollInterval)
 	if n := sent(); n != 0 {
 		t.Fatalf("sent %d requests before the stores synced", n)
 	}
-	store.Bookmark("1")
-	deadline := time.Now().Add(5 * time.Second)
-	for sent() == 0 && time.Now().Before(deadline) {
-		time.Sleep(50 * time.Millisecond)
+	if err := store.Replace([]any{testPod("a"), testPod("b")}, "1"); err != nil {
+		t.Fatal(err)
 	}
-	afterSync := sent()
-	if afterSync == 0 {
+	if err := wait.PollUntilContextTimeout(context.Background(), 10*time.Millisecond, 5*time.Second, true, func(context.Context) (bool, error) {
+		return sent() > 0, nil
+	}); err != nil {
 		t.Fatal("no export once the stores synced")
 	}
+	afterSync := sent()
 
 	cancel()
 	if err := <-done; err != nil {

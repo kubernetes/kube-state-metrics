@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/prometheus/common/version"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc"
@@ -31,22 +32,28 @@ import (
 	"go.opentelemetry.io/otel/sdk/instrumentation"
 	"go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/resource"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/klog/v2"
 
 	"k8s.io/kube-state-metrics/v2/pkg/options"
 )
 
+// otlpSyncPollInterval is how often the stores are checked for their initial
+// sync, after which the first export goes out. A variable, for tests.
+var otlpSyncPollInterval = time.Second
+
 const (
 	// otlpExporterInitTimeout bounds construction of the exporter.
 	otlpExporterInitTimeout = 5 * time.Second
-	// otlpShutdownTimeout bounds the final export and the exporter's shutdown.
-	// The context handed to RunOTLPExport is already cancelled by then, so
-	// without a bound of their own an unreachable collector would stall process
-	// shutdown indefinitely.
+	// otlpShutdownTimeout bounds the final export. The context handed to
+	// RunOTLPExport is already cancelled by then, so without a bound of its own
+	// an unreachable collector would stall process shutdown indefinitely.
 	otlpShutdownTimeout = 5 * time.Second
-	// otlpSyncPollInterval is how often the stores are checked for their
-	// initial sync, after which the first export goes out.
-	otlpSyncPollInterval = time.Second
+	// otlpMaxRetryElapsed bounds the retries of one request, so that a
+	// collector that keeps answering with a retryable error, e.g. 503, does
+	// not take an export's whole interval with one request. The next interval
+	// sends everything again.
+	otlpMaxRetryElapsed = 10 * time.Second
 	// otlpMaxRequestBytes bounds the estimated size of one export request. The
 	// metrics of a cluster are far larger than the 4 MiB the OpenTelemetry
 	// Collector accepts in one gRPC message by default, so they are sent in
@@ -84,69 +91,77 @@ func (m *MetricsHandler) RunOTLPExport(ctx context.Context, reg *prometheus.Regi
 		return fmt.Errorf("failed to create the OTLP exporter: %w", err)
 	}
 
-	e := otlpExport{
-		exporter: exporter,
-		res:      otlpResource(m.opts),
-		requests: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "kube_state_metrics_otlp_export_requests_total",
-			Help: "Number of OTLP export requests sent, by result.",
-		}, []string{"result"}),
-		maxBytes: otlpMaxRequestBytes,
+	// promauto registers nothing with a nil Registerer, and a nil *Registry
+	// in the interface would not be nil.
+	var registerer prometheus.Registerer
+	e := otlpExport{exporter: exporter, res: otlpResource(m.opts), maxBytes: otlpMaxRequestBytes}
+	if reg != nil {
+		registerer, e.self = reg, reg
 	}
+	e.requests = promauto.With(registerer).NewCounterVec(prometheus.CounterOpts{
+		Name: "kube_state_metrics_otlp_export_requests_total",
+		Help: "Number of OTLP export requests sent, by result.",
+	}, []string{"result"})
 	// Both series exist from the start, so an alert on errors sees a zero
 	// rather than nothing.
 	e.requests.WithLabelValues("success")
 	e.requests.WithLabelValues("error")
-	if reg != nil {
-		reg.MustRegister(e.requests)
-		e.self = reg
-	}
 
 	export := func() {
 		// An export may take up to an interval, so that against an
 		// unreachable collector exports do not pile up.
 		exportCtx, cancel := context.WithTimeout(ctx, m.opts.OTLPInterval)
-		err := m.exportOTLP(exportCtx, e, time.Now())
-		cancel()
+		defer cancel()
 		// An export cut short by shutdown is expected.
-		if err != nil && ctx.Err() == nil {
+		if err := m.exportOTLP(exportCtx, e, time.Now()); err != nil && ctx.Err() == nil {
 			klog.ErrorS(err, "Failed to export metrics to OTLP")
 		}
 	}
 
+	// The first export goes out once the stores have synced, so that a
+	// restart or config reload leaves a gap of about the sync time rather
+	// than an interval, and does not send a partial cluster. A store that
+	// never syncs, e.g. for lack of RBAC, holds it back for one interval.
+	_ = wait.PollUntilContextTimeout(ctx, otlpSyncPollInterval, m.opts.OTLPInterval, false, func(context.Context) (bool, error) {
+		return m.storesSynced(), nil
+	})
+	if ctx.Err() == nil {
+		export()
+	}
+
 	ticker := time.NewTicker(m.opts.OTLPInterval)
 	defer ticker.Stop()
-	// The first export goes out as soon as the stores have synced rather than
-	// an interval in, so a restart or config reload leaves a gap of about the
-	// sync time. Exporting before they have synced would send a partial
-	// cluster. A store that never syncs, e.g. for lack of RBAC, holds the first
-	// export back only until the first tick.
-	syncPoll := time.NewTicker(otlpSyncPollInterval)
-	defer syncPoll.Stop()
-
 	for {
 		select {
 		case <-ctx.Done():
-			// The stores outlive this context: they stop only once the run
-			// group has returned. A last export sends the changes since the
-			// previous one, which a restart would otherwise lose.
-			stopCtx, cancel := context.WithTimeout(context.Background(), otlpShutdownTimeout)
-			defer cancel()
-			if err := m.exportOTLP(stopCtx, e, time.Now()); err != nil {
-				klog.ErrorS(err, "Failed the final export of metrics to OTLP")
-			}
-			return exporter.Shutdown(stopCtx)
-		case <-syncPoll.C:
-			if !m.storesSynced() {
-				continue
-			}
-			syncPoll.Stop()
-			export()
-			ticker.Reset(m.opts.OTLPInterval)
+			m.stopOTLPExport(e)
+			return nil
 		case <-ticker.C:
-			syncPoll.Stop()
 			export()
 		}
+	}
+}
+
+// stopOTLPExport sends a last export, with the changes since the previous one
+// that a restart would otherwise lose, and shuts the exporter down. The
+// reflectors may stop while it runs, but the rendered metrics stay readable.
+// It is skipped while the stores have not synced, as it would send a partial
+// cluster.
+func (m *MetricsHandler) stopOTLPExport(e otlpExport) {
+	if m.storesSynced() {
+		ctx, cancel := context.WithTimeout(context.Background(), otlpShutdownTimeout)
+		defer cancel()
+		if err := m.exportOTLP(ctx, e, time.Now()); err != nil {
+			klog.ErrorS(err, "Failed the final export of metrics to OTLP")
+		}
+	}
+	// Shutting down only releases the connection, so it needs little time,
+	// and gets its own so that a final export using all of its own does not
+	// leave it none.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := e.exporter.Shutdown(ctx); err != nil {
+		klog.ErrorS(err, "Failed to shut the OTLP exporter down")
 	}
 }
 
@@ -233,6 +248,7 @@ func newOTLPExporter(ctx context.Context, opts *options.Options) (metric.Exporte
 	if opts.OTLPProtocol == "http" {
 		httpOpts := []otlpmetrichttp.Option{
 			otlpmetrichttp.WithEndpoint(opts.OTLPEndpoint),
+			otlpmetrichttp.WithRetry(otlpmetrichttp.RetryConfig(otlpRetry)),
 		}
 		if opts.OTLPURLPath != "" {
 			httpOpts = append(httpOpts, otlpmetrichttp.WithURLPath(opts.OTLPURLPath))
@@ -252,6 +268,7 @@ func newOTLPExporter(ctx context.Context, opts *options.Options) (metric.Exporte
 
 	grpcOpts := []otlpmetricgrpc.Option{
 		otlpmetricgrpc.WithEndpoint(opts.OTLPEndpoint),
+		otlpmetricgrpc.WithRetry(otlpRetry),
 	}
 	if opts.OTLPInsecure {
 		grpcOpts = append(grpcOpts, otlpmetricgrpc.WithInsecure())
@@ -261,11 +278,21 @@ func newOTLPExporter(ctx context.Context, opts *options.Options) (metric.Exporte
 		grpcOpts = append(grpcOpts, otlpmetricgrpc.WithCompressor("gzip"))
 	case otlpCompressionFromEnv():
 		// gRPC has no name for no compression: any name other than gzip
-		// selects none, with a warning, so it is only passed to override
+		// selects none, and the OpenTelemetry SDK logs an "invalid
+		// compression type" error once, so it is only passed to override
 		// the environment.
 		grpcOpts = append(grpcOpts, otlpmetricgrpc.WithCompressor(opts.OTLPCompression))
 	}
 	return otlpmetricgrpc.New(ctxTimeout, grpcOpts...)
+}
+
+// otlpRetry is the retry policy of both exporters: their default, with the
+// time spent on one request bounded by otlpMaxRetryElapsed.
+var otlpRetry = otlpmetricgrpc.RetryConfig{
+	Enabled:         true,
+	InitialInterval: time.Second,
+	MaxInterval:     5 * time.Second,
+	MaxElapsedTime:  otlpMaxRetryElapsed,
 }
 
 // otlpCompressionFromEnv reports whether the environment sets the compression

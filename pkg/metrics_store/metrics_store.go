@@ -18,6 +18,7 @@ package metricsstore
 
 import (
 	"sync"
+	"sync/atomic"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
@@ -42,6 +43,9 @@ type MetricsStore struct {
 	lastResourceVersion *string
 	// lastResourceVersionMu points to a mutex protecting lastResourceVersion.
 	lastResourceVersionMu *sync.RWMutex
+	// synced is set once Replace has stored the initial list. It is a pointer
+	// so cloned stores share it.
+	synced *atomic.Bool
 
 	// generateMetricsFunc generates metrics based on a given Kubernetes object
 	// and returns them grouped by metric family.
@@ -95,6 +99,7 @@ func NewMetricsStore(headers []string, generateFunc func(any) []metric.FamilyInt
 		metrics:               &sync.Map{},
 		lastResourceVersion:   &rv,
 		lastResourceVersionMu: &sync.RWMutex{},
+		synced:                &atomic.Bool{},
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -310,8 +315,16 @@ func (s *MetricsStore) Replace(list []any, resourceVersion string) error {
 	}
 
 	s.setLastResourceVersion(resourceVersion)
+	s.synced.Store(true)
 
 	return nil
+}
+
+// HasSynced reports whether the store holds the initial list of its objects.
+// Unlike LastStoreSyncResourceVersion, which Add sets as well, it is not set
+// while that list is still being stored.
+func (s *MetricsStore) HasSynced() bool {
+	return s.synced.Load()
 }
 
 // Resync implements the Resync method of the store interface.

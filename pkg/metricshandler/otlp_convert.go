@@ -84,6 +84,11 @@ func (m *MetricsHandler) exportOTLP(ctx context.Context, e otlpExport, now time.
 	if b.flush(selfMetrics(e.self, now)...) {
 		return b.err()
 	}
+	// cumulativeByName records the OTLP type each metric name went out as, so
+	// that families of the same name but another type, e.g. from two custom
+	// resource configs, are not sent as points of the wrong type. The first
+	// family wins, as its header does on /metrics.
+	cumulativeByName := map[string]bool{}
 	var objects [][][]byte
 	for _, w := range writers {
 		objects = objects[:0]
@@ -101,6 +106,11 @@ func (m *MetricsHandler) exportOTLP(ctx context.Context, e otlpExport, now time.
 				klog.V(2).InfoS("Skipping metric family with a type OTLP export does not support", "family", family.Name, "type", family.Type)
 				continue
 			}
+			if first, seen := cumulativeByName[family.Name]; seen && first != cumulative {
+				klog.V(2).InfoS("Skipping metric family whose type conflicts with an earlier family of the same name", "family", family.Name, "type", family.Type, "resource", w.ResourceName)
+				continue
+			}
+			cumulativeByName[family.Name] = cumulative
 			for _, families := range objects {
 				if i >= len(families) {
 					continue

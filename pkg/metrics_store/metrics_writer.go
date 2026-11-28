@@ -102,6 +102,17 @@ func (m *MetricsWriter) Families() []FamilyMetadata {
 	return parseFamilyMetadata(m.stores[0].headers)
 }
 
+// Synced reports whether every store of the writer has completed its initial
+// list.
+func (m *MetricsWriter) Synced() bool {
+	for _, s := range m.stores {
+		if s.LastStoreSyncResourceVersion() == "" {
+			return false
+		}
+	}
+	return true
+}
+
 // RangeObjects calls fn with the rendered families of each object in the
 // writer's stores, one byte slice per family in the text exposition format.
 // The byte slices are shared with WriteAll and must not be modified.

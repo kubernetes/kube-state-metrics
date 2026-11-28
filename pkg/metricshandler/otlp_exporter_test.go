@@ -18,8 +18,12 @@ package metricshandler
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -108,5 +112,80 @@ func TestRunOTLPExportFailsOnAnEndpointURL(t *testing.T) {
 	err := m.RunOTLPExport(context.Background(), nil)
 	if err == nil || !strings.Contains(err.Error(), "without a scheme or path") {
 		t.Errorf("err = %v, want the endpoint rejected", err)
+	}
+}
+
+// The first export goes out once the stores have synced rather than an interval
+// in, a last one goes out on shutdown, and --otlp-compression=none wins over
+// OTEL_EXPORTER_OTLP_COMPRESSION.
+func TestRunOTLPExportExportsOnSyncAndOnShutdown(t *testing.T) {
+	t.Setenv("OTEL_EXPORTER_OTLP_COMPRESSION", "gzip")
+
+	var (
+		mu        sync.Mutex
+		requests  int
+		encodings []string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		requests++
+		encodings = append(encodings, r.Header.Get("Content-Encoding"))
+	}))
+	defer srv.Close()
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return requests
+	}
+
+	store := newBenchStore(t, 10, 2)
+	h := newOTLPTestHandler(t, store)
+	h.opts = &options.Options{
+		EnableOTLPExport: true,
+		OTLPEndpoint:     u.Host,
+		OTLPProtocol:     "http",
+		OTLPInsecure:     true,
+		// Far longer than the test: any export before shutdown is the one
+		// triggered by the sync.
+		OTLPInterval:    time.Hour,
+		OTLPCompression: "none",
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- h.RunOTLPExport(ctx, nil) }()
+
+	time.Sleep(2 * otlpSyncPollInterval)
+	if n := sent(); n != 0 {
+		t.Fatalf("sent %d requests before the stores synced", n)
+	}
+	store.Bookmark("1")
+	deadline := time.Now().Add(5 * time.Second)
+	for sent() == 0 && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	afterSync := sent()
+	if afterSync == 0 {
+		t.Fatal("no export once the stores synced")
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("RunOTLPExport returned %v", err)
+	}
+	if sent() <= afterSync {
+		t.Error("no final export on shutdown")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, enc := range encodings {
+		if enc != "" {
+			t.Errorf("request sent with Content-Encoding %q, want none", enc)
+		}
 	}
 }

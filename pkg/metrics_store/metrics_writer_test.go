@@ -783,22 +783,12 @@ func TestRangeObjects(t *testing.T) {
 	w := NewMetricsWriter("test", stores...)
 
 	var got []string
-	w.RangeObjects(func(families [][]byte) bool {
+	w.RangeObjects(func(families [][]byte) {
 		got = append(got, string(families[0]))
-		return true
 	})
 	slices.Sort(got)
 	want := []string{"kube_x{uid=\"a\"} 1\n", "kube_x{uid=\"b\"} 1\n", "kube_x{uid=\"c\"} 1\n"}
 	if !slices.Equal(got, want) {
 		t.Errorf("RangeObjects visited %q, want %q", got, want)
-	}
-
-	calls := 0
-	w.RangeObjects(func([][]byte) bool {
-		calls++
-		return false
-	})
-	if calls != 1 {
-		t.Errorf("RangeObjects called fn %d times after it returned false, want 1", calls)
 	}
 }

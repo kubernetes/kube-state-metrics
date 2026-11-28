@@ -93,28 +93,24 @@ type FamilyMetadata struct {
 }
 
 // Families returns the metadata of the families the writer renders, indexed
-// the same way as the rendered families RangeObjects hands out.
+// the same way as the rendered families RangeObjects hands out. It parses the
+// headers on every call, so that stores pay nothing for it unless it is used.
 func (m *MetricsWriter) Families() []FamilyMetadata {
 	if len(m.stores) == 0 {
 		return nil
 	}
-	return m.stores[0].familyMetadata
+	return parseFamilyMetadata(m.stores[0].headers)
 }
 
 // RangeObjects calls fn with the rendered families of each object in the
-// writer's stores, one byte slice per family in the text exposition format,
-// until fn returns false. The byte slices are shared with WriteAll and must not
-// be modified.
-func (m *MetricsWriter) RangeObjects(fn func(families [][]byte) bool) {
+// writer's stores, one byte slice per family in the text exposition format.
+// The byte slices are shared with WriteAll and must not be modified.
+func (m *MetricsWriter) RangeObjects(fn func(families [][]byte)) {
 	for _, s := range m.stores {
-		done := false
 		s.metrics.Range(func(_ any, value any) bool {
-			done = !fn(value.([][]byte))
-			return !done
+			fn(value.([][]byte))
+			return true
 		})
-		if done {
-			return
-		}
 	}
 }
 
@@ -129,7 +125,10 @@ func parseFamilyMetadata(headers []string) []FamilyMetadata {
 			case strings.HasPrefix(line, helpPrefix):
 				name, help, _ := strings.Cut(line[len(helpPrefix):], " ")
 				metadata[i].Name = name
-				metadata[i].Help = unescapeHelp.Replace(help)
+				metadata[i].Help = help
+				if strings.IndexByte(help, '\\') >= 0 {
+					metadata[i].Help = unescapeHelp.Replace(help)
+				}
 			case strings.HasPrefix(line, typePrefix):
 				name, typ, _ := strings.Cut(line[len(typePrefix):], " ")
 				metadata[i].Name = name

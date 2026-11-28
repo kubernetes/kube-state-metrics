@@ -18,12 +18,11 @@ package metricshandler
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/version"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc"
@@ -59,33 +58,18 @@ var pluginScope = instrumentation.Scope{
 	Version: version.Version,
 }
 
-// validateOTLPOptions checks the OTLP flags. Options.Validate covers the same
-// ground, but it is unreachable from main today (it is called after Parse,
-// which never returns), and an interval of zero reaches time.NewTicker, which
-// panics. Checking here keeps a misconfiguration a startup error.
-func validateOTLPOptions(opts *options.Options) error {
-	if opts.OTLPEndpoint == "" {
-		return errors.New("--otlp-endpoint must be set when --enable-otlp-export is true")
-	}
-	if opts.OTLPProtocol != "grpc" && opts.OTLPProtocol != "http" {
-		return fmt.Errorf("--otlp-protocol must be either %q or %q, got %q", "grpc", "http", opts.OTLPProtocol)
-	}
-	if opts.OTLPInterval <= 0 {
-		return fmt.Errorf("--otlp-interval must be greater than 0, got %s", opts.OTLPInterval)
-	}
-	if opts.OTLPCompression != "" && opts.OTLPCompression != "gzip" && opts.OTLPCompression != "none" {
-		return fmt.Errorf("--otlp-compression must be either %q or %q, got %q", "gzip", "none", opts.OTLPCompression)
-	}
-	return nil
-}
-
-// RunOTLPExport runs the OTLP exporter loop.
-func (m *MetricsHandler) RunOTLPExport(ctx context.Context) error {
+// RunOTLPExport runs the OTLP exporter loop. self is kube-state-metrics' own
+// telemetry registry, which is exported along with the stores: a push-only
+// deployment never scrapes the telemetry port, so it has no other view of
+// kube_state_metrics_watch_total{result="error"} or the config-reload gauges.
+func (m *MetricsHandler) RunOTLPExport(ctx context.Context, self prometheus.Gatherer) error {
 	if !m.opts.EnableOTLPExport {
 		return nil
 	}
 
-	if err := validateOTLPOptions(m.opts); err != nil {
+	// Values from the config file have not been through Options.Validate, and
+	// an interval of zero would make time.NewTicker panic.
+	if err := m.opts.ValidateOTLP(); err != nil {
 		return err
 	}
 
@@ -112,7 +96,7 @@ func (m *MetricsHandler) RunOTLPExport(ctx context.Context) error {
 		case <-ctx.Done():
 			return shutdownOTLPExporter(exporter)
 		case <-ticker.C:
-			if err := m.exportOTLP(ctx, exporter, res, startTime, time.Now(), otlpMaxRequestBytes); err != nil {
+			if err := m.exportOTLP(ctx, exporter, res, self, startTime, time.Now(), otlpMaxRequestBytes); err != nil {
 				klog.ErrorS(err, "Failed to export metrics to OTLP")
 			}
 		}
@@ -135,14 +119,14 @@ func otlpResource(opts *options.Options) *resource.Resource {
 	if !hasServiceName(base) {
 		attrs = append(attrs, attribute.String("service.name", "kube-state-metrics"))
 	}
-	if !hasAttribute(base, "service.version") {
+	if _, ok := base.Set().Value("service.version"); !ok {
 		attrs = append(attrs, attribute.String("service.version", version.Version))
 	}
 	// Without an instance id every replica reports the same resource identity.
 	// Prometheus derives the instance label from it, so a sharded deployment
 	// would have all shards write the same target_info series, interleaving
 	// samples from N writers into one timeline.
-	if !hasAttribute(base, "service.instance.id") {
+	if _, ok := base.Set().Value("service.instance.id"); !ok {
 		if id := instanceID(opts); id != "" {
 			attrs = append(attrs, attribute.String("service.instance.id", id))
 		}
@@ -173,24 +157,11 @@ func instanceID(opts *options.Options) string {
 	return host
 }
 
-func hasAttribute(res *resource.Resource, key string) bool {
-	for _, kv := range res.Attributes() {
-		if string(kv.Key) == key {
-			return true
-		}
-	}
-	return false
-}
-
 // hasServiceName reports whether the resource names the service as something
 // other than resource.Default()'s "unknown_service:<binary>" placeholder.
 func hasServiceName(res *resource.Resource) bool {
-	for _, kv := range res.Attributes() {
-		if string(kv.Key) == "service.name" {
-			return !strings.HasPrefix(kv.Value.AsString(), "unknown_service")
-		}
-	}
-	return false
+	name, ok := res.Set().Value("service.name")
+	return ok && !strings.HasPrefix(name.AsString(), "unknown_service")
 }
 
 // newOTLPExporterWithRetry keeps trying until the exporter is built or the

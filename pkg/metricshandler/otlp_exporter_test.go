@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -29,73 +28,6 @@ import (
 
 	"k8s.io/kube-state-metrics/v2/pkg/options"
 )
-
-func TestValidateOTLPOptions(t *testing.T) {
-	valid := func() *options.Options {
-		return &options.Options{
-			EnableOTLPExport: true,
-			OTLPEndpoint:     "localhost:4317",
-			OTLPProtocol:     "grpc",
-			OTLPInterval:     60 * time.Second,
-		}
-	}
-
-	for _, tt := range []struct {
-		name    string
-		mutate  func(*options.Options)
-		wantErr string
-	}{
-		{name: "valid grpc"},
-		{name: "valid http", mutate: func(o *options.Options) { o.OTLPProtocol = "http" }},
-		{
-			name:    "missing endpoint",
-			mutate:  func(o *options.Options) { o.OTLPEndpoint = "" },
-			wantErr: "--otlp-endpoint must be set",
-		},
-		{
-			name:    "unknown protocol",
-			mutate:  func(o *options.Options) { o.OTLPProtocol = "thrift" },
-			wantErr: "--otlp-protocol must be either",
-		},
-		{
-			name:    "zero interval",
-			mutate:  func(o *options.Options) { o.OTLPInterval = 0 },
-			wantErr: "--otlp-interval must be greater than 0",
-		},
-		{
-			name:    "negative interval",
-			mutate:  func(o *options.Options) { o.OTLPInterval = -time.Second },
-			wantErr: "--otlp-interval must be greater than 0",
-		},
-		{name: "gzip compression", mutate: func(o *options.Options) { o.OTLPCompression = "gzip" }},
-		{name: "no compression", mutate: func(o *options.Options) { o.OTLPCompression = "none" }},
-		{
-			name:    "unknown compression",
-			mutate:  func(o *options.Options) { o.OTLPCompression = "brotli" },
-			wantErr: "--otlp-compression must be either",
-		},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			o := valid()
-			if tt.mutate != nil {
-				tt.mutate(o)
-			}
-			err := validateOTLPOptions(o)
-			if tt.wantErr == "" {
-				if err != nil {
-					t.Fatalf("unexpected error: %v", err)
-				}
-				return
-			}
-			if err == nil {
-				t.Fatalf("expected an error containing %q", tt.wantErr)
-			}
-			if !strings.Contains(err.Error(), tt.wantErr) {
-				t.Errorf("error = %q, want it to contain %q", err, tt.wantErr)
-			}
-		})
-	}
-}
 
 // resource.Default() carries OTEL_SERVICE_NAME / OTEL_RESOURCE_ATTRIBUTES, which
 // is how cluster identity is attached in a multi-cluster setup. Our own values
@@ -142,14 +74,13 @@ func TestOTLPResourceRespectsEnvironment(t *testing.T) {
 		}
 	})
 
-	t.Run("carries extra resource attributes through", func(t *testing.T) {
+	t.Run("keeps an explicit service name", func(t *testing.T) {
 		// resource.Default caches on first use, so this only exercises the
 		// merge when it is the first call in the process. Assert the mechanism
 		// instead: an environment-provided name must survive.
 		base := resource.NewWithAttributes(
 			resource.Default().SchemaURL(),
 			attribute.String("service.name", "ksm-prod"),
-			attribute.String("k8s.cluster.name", "prod-eu"),
 		)
 		if !hasServiceName(base) {
 			t.Fatal("an explicit service.name should be recognised")
@@ -159,12 +90,6 @@ func TestOTLPResourceRespectsEnvironment(t *testing.T) {
 			attribute.String("service.name", "unknown_service:kube-state-metrics"),
 		)) {
 			t.Error("the unknown_service placeholder must not count as explicit")
-		}
-		if !hasAttribute(base, "k8s.cluster.name") {
-			t.Error("hasAttribute failed to find a present key")
-		}
-		if hasAttribute(base, "service.version") {
-			t.Error("hasAttribute found an absent key")
 		}
 	})
 }
@@ -209,12 +134,13 @@ func TestRunOTLPExportSurvivesAnUnbuildableExporter(t *testing.T) {
 		OTLPEndpoint:     "http://example.com:4318/v1/metrics",
 		OTLPProtocol:     "http",
 		OTLPInterval:     time.Second,
+		OTLPCompression:  "none",
 	}}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 	defer cancel()
 
-	if err := m.RunOTLPExport(ctx); err != nil {
+	if err := m.RunOTLPExport(ctx, nil); err != nil {
 		t.Errorf("RunOTLPExport should not report a construction failure as an actor error, got %v", err)
 	}
 }

@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
@@ -46,14 +47,14 @@ const (
 )
 
 // exportOTLP sends the metrics of every store, followed by kube-state-metrics'
-// own telemetry, to exporter.
+// own telemetry from self, to exporter.
 //
 // The metrics are read from the families the stores render for /metrics, so
 // the export carries exactly the series a scrape would. They are sent in
 // requests of an estimated maxBytes or less, built and sent one at a time, so
 // the memory an export takes is bounded by one request rather than the size of
 // the cluster. The first request that fails ends the export.
-func (m *MetricsHandler) exportOTLP(ctx context.Context, exporter metric.Exporter, res *resource.Resource, startTime, now time.Time, maxBytes int) error {
+func (m *MetricsHandler) exportOTLP(ctx context.Context, exporter metric.Exporter, res *resource.Resource, self prometheus.Gatherer, startTime, now time.Time, maxBytes int) error {
 	m.mtx.RLock()
 	writers := m.metricsWriters
 	m.mtx.RUnlock()
@@ -62,9 +63,8 @@ func (m *MetricsHandler) exportOTLP(ctx context.Context, exporter metric.Exporte
 	var objects [][][]byte
 	for _, w := range writers {
 		objects = objects[:0]
-		w.RangeObjects(func(families [][]byte) bool {
+		w.RangeObjects(func(families [][]byte) {
 			objects = append(objects, families)
-			return true
 		})
 		if len(objects) == 0 {
 			continue
@@ -87,8 +87,7 @@ func (m *MetricsHandler) exportOTLP(ctx context.Context, exporter metric.Exporte
 			}
 		}
 	}
-	b.extra = selfMetrics(m.selfGatherer, startTime, now)
-	return b.flush()
+	return b.flush(selfMetrics(self, startTime, now)...)
 }
 
 // otlpCumulative reports whether a family of the given type is exported as a
@@ -120,13 +119,14 @@ type otlpBatcher struct {
 	// first seen, and byName indexes them.
 	metrics []*otlpMetric
 	byName  map[string]*otlpMetric
-	// extra are complete metrics sent with the last request.
-	extra []metricdata.Metrics
 
 	// free holds data point slices of sent requests for reuse.
 	free [][]metricdata.DataPoint[float64]
-	// keys interns label keys, which repeat on every line of a family.
-	keys map[string]string
+	// keys interns label keys, which repeat on every line of a family, for
+	// the whole export. values interns label values, which repeat across the
+	// families of an object and across objects, for one request.
+	keys   map[string]string
+	values map[string]string
 	// kvs is reused to collect the attributes of a line.
 	kvs []attribute.KeyValue
 }
@@ -148,6 +148,7 @@ func newOTLPBatcher(ctx context.Context, exporter metric.Exporter, res *resource
 		maxBytes:  maxBytes,
 		byName:    map[string]*otlpMetric{},
 		keys:      map[string]string{},
+		values:    map[string]string{},
 	}
 }
 
@@ -178,15 +179,16 @@ func (b *otlpBatcher) addFamily(family metricsstore.FamilyMetadata, cumulative b
 		}
 
 		m, exists := b.byName[metricName]
+		metricSize := 0
 		if !exists {
-			size += otlpMetricOverhead + len(metricName) + len(family.Help)
+			metricSize = otlpMetricOverhead + len(metricName) + len(family.Help)
 		}
-		if b.size > 0 && b.size+size > b.maxBytes {
+		if b.size > 0 && b.size+size+metricSize > b.maxBytes {
 			if err := b.flush(); err != nil {
 				return err
 			}
-			m, exists = nil, false
-			size += otlpMetricOverhead + len(metricName) + len(family.Help)
+			exists = false
+			metricSize = otlpMetricOverhead + len(metricName) + len(family.Help)
 		}
 		if !exists {
 			m = &otlpMetric{name: metricName, description: family.Help, cumulative: cumulative}
@@ -204,18 +206,19 @@ func (b *otlpBatcher) addFamily(family metricsstore.FamilyMetadata, cumulative b
 			dp.StartTime = b.startTime
 		}
 		m.points = append(m.points, dp)
-		b.size += size
+		b.size += size + metricSize
 	}
 	return nil
 }
 
-// flush sends the pending request, if any, and resets the batcher for the next.
-func (b *otlpBatcher) flush() error {
-	if len(b.metrics) == 0 && len(b.extra) == 0 {
+// flush sends the pending request, with extra appended to its metrics, if there
+// is anything to send, and resets the batcher for the next.
+func (b *otlpBatcher) flush(extra ...metricdata.Metrics) error {
+	if len(b.metrics) == 0 && len(extra) == 0 {
 		return nil
 	}
 
-	ms := make([]metricdata.Metrics, 0, len(b.metrics)+len(b.extra))
+	ms := make([]metricdata.Metrics, 0, len(b.metrics)+len(extra))
 	for _, m := range b.metrics {
 		md := metricdata.Metrics{Name: m.name, Description: m.description}
 		if m.cumulative {
@@ -229,7 +232,7 @@ func (b *otlpBatcher) flush() error {
 		}
 		ms = append(ms, md)
 	}
-	ms = append(ms, b.extra...)
+	ms = append(ms, extra...)
 
 	err := b.exporter.Export(b.ctx, &metricdata.ResourceMetrics{
 		Resource: b.res,
@@ -247,7 +250,7 @@ func (b *otlpBatcher) flush() error {
 	clear(b.metrics)
 	b.metrics = b.metrics[:0]
 	clear(b.byName)
-	b.extra = nil
+	clear(b.values)
 	b.size = 0
 	return err
 }
@@ -276,7 +279,7 @@ func (b *otlpBatcher) parseLine(line []byte) (name []byte, attrs attribute.Set, 
 				key = string(rest[:eq])
 				b.keys[key] = key
 			}
-			val, n, ok := unquoteLabelValue(rest[eq+2:])
+			val, n, ok := b.unquoteLabelValue(rest[eq+2:])
 			if !ok {
 				return nil, attrs, 0, 0, false
 			}
@@ -310,18 +313,25 @@ func (b *otlpBatcher) parseLine(line []byte) (name []byte, attrs attribute.Set, 
 // unquoteLabelValue returns the label value that starts after an opening quote,
 // with the escaping of backslashes, quotes and newlines reversed, and the number
 // of bytes up to and including its closing quote.
-func unquoteLabelValue(b []byte) (value string, n int, ok bool) {
+func (b *otlpBatcher) unquoteLabelValue(quoted []byte) (value string, n int, ok bool) {
 	escaped := false
-	for i := 0; i < len(b); i++ {
-		switch b[i] {
+	for i := 0; i < len(quoted); i++ {
+		switch quoted[i] {
 		case '\\':
 			escaped = true
 			i++
 		case '"':
-			if !escaped {
-				return string(b[:i]), i + 1, true
+			if escaped {
+				return labelValueUnescaper.Replace(string(quoted[:i])), i + 1, true
 			}
-			return labelValueUnescaper.Replace(string(b[:i])), i + 1, true
+			// Values repeat a lot, e.g. the namespace, pod and uid on every
+			// family of an object, so intern them rather than allocate each.
+			value, ok := b.values[string(quoted[:i])]
+			if !ok {
+				value = string(quoted[:i])
+				b.values[value] = value
+			}
+			return value, i + 1, true
 		}
 	}
 	return "", 0, false

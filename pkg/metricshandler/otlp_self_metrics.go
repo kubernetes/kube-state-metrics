@@ -27,22 +27,7 @@ import (
 	"k8s.io/klog/v2"
 )
 
-// SetSelfMetricsGatherer makes kube-state-metrics' own telemetry -- the
-// kube_state_metrics_* families served on the telemetry port -- part of the OTLP
-// export.
-//
-// Without it a push-only deployment has no view of the exporter's own health:
-// kube_state_metrics_watch_total{result="error"} and the config-reload gauges
-// are only reachable by scraping, which is the thing such a deployment does not
-// do.
-func (m *MetricsHandler) SetSelfMetricsGatherer(g prometheus.Gatherer) {
-	m.selfGatherer = g
-}
-
 // selfMetrics converts the self-telemetry registry into OTLP metrics.
-//
-// Unlike the object stores, a prometheus.Gatherer already returns one family per
-// metric name, so these do not go through otlpAggregator.
 func selfMetrics(gatherer prometheus.Gatherer, startTime, now time.Time) []metricdata.Metrics {
 	if gatherer == nil {
 		return nil
@@ -73,27 +58,20 @@ func convertPrometheusFamily(mf *dto.MetricFamily, startTime, now time.Time) (me
 	}
 
 	switch mf.GetType() {
-	case dto.MetricType_GAUGE:
-		points := make([]metricdata.DataPoint[float64], 0, len(mf.GetMetric()))
-		for _, m := range mf.GetMetric() {
-			points = append(points, numberPoint(m, m.GetGauge().GetValue(), startTime, now))
-		}
-		md.Data = metricdata.Gauge[float64]{DataPoints: points}
-
-	case dto.MetricType_UNTYPED:
-		points := make([]metricdata.DataPoint[float64], 0, len(mf.GetMetric()))
-		for _, m := range mf.GetMetric() {
-			points = append(points, numberPoint(m, m.GetUntyped().GetValue(), startTime, now))
-		}
-		md.Data = metricdata.Gauge[float64]{DataPoints: points}
+	case dto.MetricType_GAUGE, dto.MetricType_UNTYPED:
+		// Gauges carry no start time, as for the object metrics.
+		md.Data = metricdata.Gauge[float64]{DataPoints: numberPoints(mf, time.Time{}, now, func(m *dto.Metric) float64 {
+			if m.GetGauge() != nil {
+				return m.GetGauge().GetValue()
+			}
+			return m.GetUntyped().GetValue()
+		})}
 
 	case dto.MetricType_COUNTER:
-		points := make([]metricdata.DataPoint[float64], 0, len(mf.GetMetric()))
-		for _, m := range mf.GetMetric() {
-			points = append(points, numberPoint(m, m.GetCounter().GetValue(), startTime, now))
-		}
 		md.Data = metricdata.Sum[float64]{
-			DataPoints:  points,
+			DataPoints: numberPoints(mf, startTime, now, func(m *dto.Metric) float64 {
+				return m.GetCounter().GetValue()
+			}),
 			IsMonotonic: true,
 			Temporality: metricdata.CumulativeTemporality,
 		}
@@ -120,13 +98,17 @@ func convertPrometheusFamily(mf *dto.MetricFamily, startTime, now time.Time) (me
 	return md, true
 }
 
-func numberPoint(m *dto.Metric, value float64, startTime, now time.Time) metricdata.DataPoint[float64] {
-	return metricdata.DataPoint[float64]{
-		Attributes: labelsToAttributes(m.GetLabel()),
-		Value:      value,
-		StartTime:  startTime,
-		Time:       now,
+func numberPoints(mf *dto.MetricFamily, startTime, now time.Time, value func(*dto.Metric) float64) []metricdata.DataPoint[float64] {
+	points := make([]metricdata.DataPoint[float64], 0, len(mf.GetMetric()))
+	for _, m := range mf.GetMetric() {
+		points = append(points, metricdata.DataPoint[float64]{
+			Attributes: labelsToAttributes(m.GetLabel()),
+			Value:      value(m),
+			StartTime:  startTime,
+			Time:       now,
+		})
 	}
+	return points
 }
 
 // histogramPoint converts Prometheus' cumulative buckets into OTLP's explicit

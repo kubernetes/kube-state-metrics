@@ -326,6 +326,42 @@ func TestExportOTLPStopsWhenTheContextIsDone(t *testing.T) {
 	}
 }
 
+// Two families of the same name but different types, e.g. from two custom
+// resource configs, must not be merged into one OTLP metric of the first's type.
+func TestExportOTLPSkipsAFamilyWhoseTypeConflicts(t *testing.T) {
+	newStore := func(typ string, value float64) *metricsstore.MetricsStore {
+		gen := func(any) []ksmmetric.FamilyInterface {
+			return []ksmmetric.FamilyInterface{&ksmmetric.Family{Name: "kube_x", Type: ksmmetric.Type(typ), Metrics: []*ksmmetric.Metric{{Value: value}}}}
+		}
+		s := metricsstore.NewMetricsStore([]string{"# HELP kube_x X.\n# TYPE kube_x " + typ}, gen)
+		if err := s.Add(testPod(typ)); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	stub := &stubStoreBuilder{buildWriters: metricsstore.MetricsWriterList{
+		metricsstore.NewMetricsWriter("a", newStore("gauge", 1)),
+		metricsstore.NewMetricsWriter("b", newStore("counter", 2)),
+		metricsstore.NewMetricsWriter("c", newStore("info", 1)),
+	}}
+	h := New(&options.Options{}, fake.NewSimpleClientset(), stub, false)
+	h.ConfigureSharding(context.Background(), 0, 1)
+
+	exp := &recordingExporter{}
+	if err := h.exportOTLP(context.Background(), otlpExport{exporter: exp, res: resource.Empty(), maxBytes: otlpMaxRequestBytes}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if len(exp.requests) != 1 || len(exp.requests[0]) != 1 {
+		t.Fatalf("requests = %+v, want one metric", exp.requests)
+	}
+	m := exp.requests[0][0]
+	// The gauge and the info family both go out as a gauge; the counter
+	// would be a sum, so it is skipped.
+	if m.cumulative || len(m.points) != 2 {
+		t.Errorf("kube_x: cumulative %v with %d points, want a gauge with the gauge's and the info's point", m.cumulative, len(m.points))
+	}
+}
+
 func TestExportOTLPWithoutObjectsSendsNothing(t *testing.T) {
 	exp := &recordingExporter{}
 	now := time.Now()

@@ -62,7 +62,10 @@ carried across as the OTLP metric description.
 The exporter reads the same rendered metrics that `/metrics` serves, so an
 export carries exactly the series a scrape would, after the same allow and deny
 lists and sharding. The data points of a metric are grouped into as few OTLP
-metrics as possible. Data points carry no start timestamp: gauges have none, and
+metrics as possible. If two families share a name but map to different OTLP
+types, for example a gauge and a counter from two custom resource
+configurations, only the first is exported, as only its header is served on
+`/metrics`. Data points carry no start timestamp: gauges have none, and
 counters such as `kube_pod_container_status_restarts_total` count over the
 lifetime of an object, from a point the exporter does not know. Reporting the
 time the exporter started instead would make every restart of kube-state-metrics

@@ -91,10 +91,6 @@ type Builder struct {
 	useAPIServerCache  bool
 	objectLimit        int64
 	memoryReleaser     *memoryReleaser
-	// retainMetricFamilies makes the built stores keep the generated families
-	// so MetricsStore.Export can read them back. Only the OTLP exporter needs
-	// this; it costs memory per stored object.
-	retainMetricFamilies bool
 
 	GetGVKStopChan func(gvk string) chan struct{}
 }
@@ -223,12 +219,6 @@ func (b *Builder) WithObjectLimit(l int64) {
 // after their initial sync to the operating system.
 func (b *Builder) WithReleaseMemoryAfterInitialSync() {
 	b.memoryReleaser = newMemoryReleaser()
-}
-
-// WithRetainMetricFamilies makes the built stores retain their generated metric
-// families so they can be read back via MetricsStore.Export.
-func (b *Builder) WithRetainMetricFamilies(retain bool) {
-	b.retainMetricFamilies = retain
 }
 
 // WithFamilyGeneratorFilter configures the family generator filter which decides which
@@ -771,7 +761,7 @@ func newCRReflectorStopCh(ctx context.Context, gvkStopCh chan struct{}) chan str
 
 // storeOptions returns the options of a store the builder creates.
 func (b *Builder) storeOptions(expectedType any, objectLimit int64) []metricsstore.Option {
-	opts := []metricsstore.Option{b.objectLimitOption(expectedType, objectLimit), b.familyRetentionOption()}
+	opts := []metricsstore.Option{b.objectLimitOption(expectedType, objectLimit)}
 	if b.memoryReleaser != nil {
 		// Bound here rather than read in the hook: a ConfigureStore callback
 		// can apply WithReleaseMemoryAfterInitialSync again, replacing the
@@ -831,10 +821,4 @@ func cacheStoresToMetricStores(cStores []cache.Store) []*metricsstore.MetricsSto
 	}
 
 	return mStores
-}
-
-// familyRetentionOption makes the built stores retain the generated metric
-// families for MetricsStore.Export when the OTLP exporter reads them.
-func (b *Builder) familyRetentionOption() metricsstore.Option {
-	return metricsstore.WithFamilyRetention(b.retainMetricFamilies)
 }

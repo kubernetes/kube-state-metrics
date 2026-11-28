@@ -52,7 +52,7 @@ for the kinds the conventions define them for (pod, node, namespace,
 deployment, replicaset, statefulset, daemonset, job, cronjob, PV, PVC,
 service). They are only present for labels and annotations the existing
 `--metric-labels-allowlist` and `--metric-annotations-allowlist` select. See
-[open question 1](#open-questions) on the key names.
+[decision 1](#decisions) on the key names.
 
 ### Info families
 
@@ -73,7 +73,7 @@ one data point per enumerated value, 1 for the current one and 0 for the rest.
 | `kube_pod_status_phase{phase}` | `k8s.pod.status.phase` | UDC, `{pod}` | `k8s.pod.status.phase` = phase |
 | `kube_pod_status_reason{reason}` | `k8s.pod.status.reason` | UDC, `{pod}` | `k8s.pod.status.reason` = reason |
 | `kube_pod_container_status_{running,waiting,terminated}` (and `kube_pod_init_container_…`) | `k8s.container.status.state` | UDC, `{container}` | `k8s.container.status.state` = `running` / `waiting` / `terminated`, from which family is 1 |
-| `kube_pod_container_status_waiting_reason{reason}`, `kube_pod_container_status_terminated_reason{reason}` (and init) | `k8s.container.status.reason` | UDC, `{container}` | `k8s.container.status.reason` = reason; see [open question 2](#open-questions) |
+| `kube_pod_container_status_waiting_reason{reason}`, `kube_pod_container_status_terminated_reason{reason}` (and init) | `k8s.container.status.reason` | UDC, `{container}` | `k8s.container.status.reason` = reason; see [decision 2](#decisions) |
 | `kube_pod_container_status_ready` (and init) | `k8s.container.ready` | UDC, `{container}` | value as is |
 | `kube_pod_container_status_restarts_total` (and init) | `k8s.container.restart.count` | UDC, `{restart}` | value as is |
 | `kube_pod_container_resource_requests{resource="cpu"}` (and init) | `k8s.container.cpu.request.desired` | UDC, `{cpu}` | cores |
@@ -197,20 +197,30 @@ request/limit metrics, and the `.utilization` ones, which need usage data
 kube-state-metrics does not have. Adding families for the first two to
 kube-state-metrics would be a separate change, as it changes `/metrics`.
 
-## Open questions
+## Decisions
 
-1. **Label and annotation keys.** kube-state-metrics renders label keys
-   sanitized for Prometheus (`label_app_kubernetes_io_name`), so the original
-   key (`app.kubernetes.io/name`) is not in the store. The options are to
-   export the sanitized key (`k8s.pod.label.app_kubernetes_io_name`), which
-   breaks the conventions' key format, or to also render the raw key, which
-   changes what the store keeps.
-2. **All values of an enumeration.** The conventions ask for a data point for
-   every value of `k8s.pod.status.reason`, `k8s.container.status.reason` and
-   the other state metrics, with 0 for all but the current one. kube-state-
-   metrics already does this for pod phase and pod status reason, but emits
-   only the current reason for container waiting and terminated reasons. The
-   export can add the 0 data points for the values the conventions list.
-3. **Schema URL.** Resources and the instrumentation scope declare
+1. **Label and annotation keys** are exported sanitized, as kube-state-metrics
+   stores them: `k8s.pod.label.app_kubernetes_io_name` for
+   `app.kubernetes.io/name`. The store does not keep the original key, and
+   keeping it would cost memory in every mode. The conventions' key format is
+   therefore not met; the documentation says so.
+2. **All values of an enumeration** are exported: for
+   `k8s.container.status.reason`, the export adds a 0 data point for every
+   reason the conventions list that kube-state-metrics did not report, so a
+   reason that clears goes to 0 rather than disappearing. kube-state-metrics
+   already reports every value for pod phase and pod status reason.
+3. **Missing sources** (`k8s.replicaset.pod.available`,
+   `k8s.persistentvolumeclaim.storage.capacity`) are left out. Adding their
+   families to kube-state-metrics changes `/metrics`, so it is a separate
+   change.
+4. **Schema URL.** Resources and the instrumentation scope declare
    `https://opentelemetry.io/schemas/1.45.0`, so a later conventions version
    can be adopted with a schema transformation rather than a silent rename.
+
+## Transport
+
+The OpenTelemetry Go SDK exporters send one resource per request
+(`metric.Exporter.Export` takes a single `metricdata.ResourceMetrics`). With
+one resource per object, that would be one request per object and interval.
+This mode therefore needs requests that carry many resources, which the SDK
+exporters cannot build.

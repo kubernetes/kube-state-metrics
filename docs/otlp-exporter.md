@@ -17,7 +17,7 @@ The OTLP exporter is disabled by default. You can enable and configure it using 
 | `--otlp-insecure` | Allow insecure connections (no TLS) to the OTLP receiver. | `false` |
 | `--otlp-interval` | The interval at which metrics are exported. Must be greater than 0. | `1m0s` |
 | `--otlp-url-path` | Override the URL path of the OTLP HTTP receiver. Ignored for `grpc`. | `""` |
-| `--otlp-compression` | Compression for the export payload: `gzip` or `none`. | `gzip` |
+| `--otlp-compression` | Compression for the export payload: `gzip` or `none`. Takes precedence over `OTEL_EXPORTER_OTLP_COMPRESSION`. | `gzip` |
 
 ### Examples
 
@@ -74,6 +74,13 @@ series of requests of at most about 2 MiB each, before compression. A failed
 request does not stop the rest of the export, but an export ends once it has
 run for `--otlp-interval`, so that exports against an unreachable collector do
 not pile up. The next interval sends everything again.
+
+The first export goes out as soon as every store has completed its initial list,
+rather than one interval after startup, and a last export goes out on shutdown,
+bounded to 5 seconds. A restart or config reload therefore leaves a gap of about
+the time the stores take to sync, rather than up to two intervals. A store that
+never syncs, for example for lack of RBAC permissions, delays the first export
+until the first interval has passed.
 
 Exported batches carry the resource attributes `service.name=kube-state-metrics`,
 `service.version` and `service.instance.id`. The instance id is taken from

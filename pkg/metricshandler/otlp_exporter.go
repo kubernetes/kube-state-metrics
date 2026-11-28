@@ -39,10 +39,14 @@ import (
 const (
 	// otlpExporterInitTimeout bounds construction of the exporter.
 	otlpExporterInitTimeout = 5 * time.Second
-	// otlpShutdownTimeout bounds the final flush. The context handed to
-	// RunOTLPExport is already cancelled by then, so without a bound of its own
-	// an unreachable collector would stall process shutdown indefinitely.
+	// otlpShutdownTimeout bounds the final export and the exporter's shutdown.
+	// The context handed to RunOTLPExport is already cancelled by then, so
+	// without a bound of their own an unreachable collector would stall process
+	// shutdown indefinitely.
 	otlpShutdownTimeout = 5 * time.Second
+	// otlpSyncPollInterval is how often the stores are checked for their
+	// initial sync, after which the first export goes out.
+	otlpSyncPollInterval = time.Second
 	// otlpMaxRequestBytes bounds the estimated size of one export request. The
 	// metrics of a cluster are far larger than the 4 MiB the OpenTelemetry
 	// Collector accepts in one gRPC message by default, so they are sent in
@@ -98,25 +102,67 @@ func (m *MetricsHandler) RunOTLPExport(ctx context.Context, reg *prometheus.Regi
 		e.self = reg
 	}
 
+	export := func() {
+		// An export may take up to an interval, so that against an
+		// unreachable collector exports do not pile up.
+		exportCtx, cancel := context.WithTimeout(ctx, m.opts.OTLPInterval)
+		err := m.exportOTLP(exportCtx, e, time.Now())
+		cancel()
+		// An export cut short by shutdown is expected.
+		if err != nil && ctx.Err() == nil {
+			klog.ErrorS(err, "Failed to export metrics to OTLP")
+		}
+	}
+
 	ticker := time.NewTicker(m.opts.OTLPInterval)
 	defer ticker.Stop()
+	// The first export goes out as soon as the stores have synced rather than
+	// an interval in, so a restart or config reload leaves a gap of about the
+	// sync time. Exporting before they have synced would send a partial
+	// cluster. A store that never syncs, e.g. for lack of RBAC, holds the first
+	// export back only until the first tick.
+	syncPoll := time.NewTicker(otlpSyncPollInterval)
+	defer syncPoll.Stop()
 
 	for {
 		select {
 		case <-ctx.Done():
-			return shutdownOTLPExporter(exporter)
-		case <-ticker.C:
-			// An export may take up to an interval, so that against an
-			// unreachable collector exports do not pile up.
-			exportCtx, cancel := context.WithTimeout(ctx, m.opts.OTLPInterval)
-			err := m.exportOTLP(exportCtx, e, time.Now())
-			cancel()
-			// An export cut short by shutdown is expected.
-			if err != nil && ctx.Err() == nil {
-				klog.ErrorS(err, "Failed to export metrics to OTLP")
+			// The stores outlive this context: they stop only once the run
+			// group has returned. A last export sends the changes since the
+			// previous one, which a restart would otherwise lose.
+			stopCtx, cancel := context.WithTimeout(context.Background(), otlpShutdownTimeout)
+			defer cancel()
+			if err := m.exportOTLP(stopCtx, e, time.Now()); err != nil {
+				klog.ErrorS(err, "Failed the final export of metrics to OTLP")
 			}
+			return exporter.Shutdown(stopCtx)
+		case <-syncPoll.C:
+			if !m.storesSynced() {
+				continue
+			}
+			syncPoll.Stop()
+			export()
+			ticker.Reset(m.opts.OTLPInterval)
+		case <-ticker.C:
+			syncPoll.Stop()
+			export()
 		}
 	}
+}
+
+// storesSynced reports whether every store has completed its initial list.
+func (m *MetricsHandler) storesSynced() bool {
+	m.mtx.RLock()
+	defer m.mtx.RUnlock()
+	if len(m.metricsWriters) == 0 {
+		return false
+	}
+	for _, w := range m.metricsWriters {
+		if !w.Synced() {
+			return false
+		}
+	}
+	return true
 }
 
 // otlpResource describes the process the metrics come from.
@@ -180,16 +226,6 @@ func hasServiceName(res *resource.Resource) bool {
 	return ok && !strings.HasPrefix(name.AsString(), "unknown_service")
 }
 
-// shutdownOTLPExporter flushes and closes the exporter. The context that drove
-// the export loop is already cancelled by the time this runs, so the flush gets
-// a fresh, bounded one of its own -- otherwise an unreachable collector would
-// hold up process shutdown.
-func shutdownOTLPExporter(exporter metric.Exporter) error {
-	ctx, cancel := context.WithTimeout(context.Background(), otlpShutdownTimeout)
-	defer cancel()
-	return exporter.Shutdown(ctx)
-}
-
 func newOTLPExporter(ctx context.Context, opts *options.Options) (metric.Exporter, error) {
 	ctxTimeout, cancel := context.WithTimeout(ctx, otlpExporterInitTimeout)
 	defer cancel()
@@ -204,9 +240,13 @@ func newOTLPExporter(ctx context.Context, opts *options.Options) (metric.Exporte
 		if opts.OTLPInsecure {
 			httpOpts = append(httpOpts, otlpmetrichttp.WithInsecure())
 		}
+		// The flag is set either way, so it takes precedence over
+		// OTEL_EXPORTER_OTLP_COMPRESSION, for none as well as gzip.
+		compression := otlpmetrichttp.NoCompression
 		if opts.OTLPCompression == "gzip" {
-			httpOpts = append(httpOpts, otlpmetrichttp.WithCompression(otlpmetrichttp.GzipCompression))
+			compression = otlpmetrichttp.GzipCompression
 		}
+		httpOpts = append(httpOpts, otlpmetrichttp.WithCompression(compression))
 		return otlpmetrichttp.New(ctxTimeout, httpOpts...)
 	}
 
@@ -216,8 +256,20 @@ func newOTLPExporter(ctx context.Context, opts *options.Options) (metric.Exporte
 	if opts.OTLPInsecure {
 		grpcOpts = append(grpcOpts, otlpmetricgrpc.WithInsecure())
 	}
-	if opts.OTLPCompression == "gzip" {
+	switch {
+	case opts.OTLPCompression == "gzip":
 		grpcOpts = append(grpcOpts, otlpmetricgrpc.WithCompressor("gzip"))
+	case otlpCompressionFromEnv():
+		// gRPC has no name for no compression: any name other than gzip
+		// selects none, with a warning, so it is only passed to override
+		// the environment.
+		grpcOpts = append(grpcOpts, otlpmetricgrpc.WithCompressor(opts.OTLPCompression))
 	}
 	return otlpmetricgrpc.New(ctxTimeout, grpcOpts...)
+}
+
+// otlpCompressionFromEnv reports whether the environment sets the compression
+// of OTLP metric exports.
+func otlpCompressionFromEnv() bool {
+	return os.Getenv("OTEL_EXPORTER_OTLP_COMPRESSION") != "" || os.Getenv("OTEL_EXPORTER_OTLP_METRICS_COMPRESSION") != ""
 }

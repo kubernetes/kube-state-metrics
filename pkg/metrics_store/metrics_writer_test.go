@@ -792,3 +792,22 @@ func TestRangeObjects(t *testing.T) {
 		t.Errorf("RangeObjects visited %q, want %q", got, want)
 	}
 }
+
+func TestSynced(t *testing.T) {
+	headers := []string{"# HELP kube_x X.\n# TYPE kube_x gauge"}
+	a, b := NewMetricsStore(headers, nil), NewMetricsStore(headers, nil)
+	w := NewMetricsWriter("test", a, b)
+	if w.Synced() {
+		t.Fatal("Synced before any store listed")
+	}
+	if err := a.Replace(nil, "1"); err != nil {
+		t.Fatal(err)
+	}
+	if w.Synced() {
+		t.Fatal("Synced with one store not listed")
+	}
+	b.Bookmark("2")
+	if !w.Synced() {
+		t.Fatal("not Synced after every store listed")
+	}
+}

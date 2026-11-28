@@ -124,7 +124,7 @@ func TestExportOTLPConvertsRenderedFamilies(t *testing.T) {
 	now := time.Unix(1700000000, 0)
 	start := now.Add(-time.Hour)
 	exp := &recordingExporter{}
-	if err := newOTLPTestHandler(t, store).exportOTLP(context.Background(), exp, resource.Empty(), start, now, otlpMaxRequestBytes); err != nil {
+	if err := newOTLPTestHandler(t, store).exportOTLP(context.Background(), exp, resource.Empty(), nil, start, now, otlpMaxRequestBytes); err != nil {
 		t.Fatal(err)
 	}
 
@@ -226,7 +226,7 @@ func TestExportOTLPSplitsIntoBoundedRequests(t *testing.T) {
 
 	const maxBytes = 64 << 10
 	now := time.Now()
-	if err := newOTLPTestHandler(t, store).exportOTLP(context.Background(), exp, resource.Default(), now, now, maxBytes); err != nil {
+	if err := newOTLPTestHandler(t, store).exportOTLP(context.Background(), exp, resource.Default(), nil, now, now, maxBytes); err != nil {
 		t.Fatal(err)
 	}
 
@@ -250,7 +250,7 @@ func TestExportOTLPSplitsIntoBoundedRequests(t *testing.T) {
 func TestExportOTLPStopsAtFirstFailedRequest(t *testing.T) {
 	exp := &recordingExporter{err: errors.New("collector unavailable")}
 	now := time.Now()
-	err := newOTLPTestHandler(t, newBenchStore(t, 100, 40)).exportOTLP(context.Background(), exp, resource.Empty(), now, now, 16<<10)
+	err := newOTLPTestHandler(t, newBenchStore(t, 100, 40)).exportOTLP(context.Background(), exp, resource.Empty(), nil, now, now, 16<<10)
 	if err == nil {
 		t.Fatal("expected the export to fail")
 	}
@@ -263,7 +263,7 @@ func TestExportOTLPWithoutObjectsSendsNothing(t *testing.T) {
 	exp := &recordingExporter{}
 	now := time.Now()
 	store := metricsstore.NewMetricsStore([]string{"# HELP kube_x X.\n# TYPE kube_x gauge"}, nil)
-	if err := newOTLPTestHandler(t, store).exportOTLP(context.Background(), exp, resource.Empty(), now, now, otlpMaxRequestBytes); err != nil {
+	if err := newOTLPTestHandler(t, store).exportOTLP(context.Background(), exp, resource.Empty(), nil, now, now, otlpMaxRequestBytes); err != nil {
 		t.Fatal(err)
 	}
 	if len(exp.requests) != 0 {
@@ -318,7 +318,7 @@ func BenchmarkExportOTLP(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		now := time.Now()
-		if err := h.exportOTLP(context.Background(), exp, res, now, now, otlpMaxRequestBytes); err != nil {
+		if err := h.exportOTLP(context.Background(), exp, res, nil, now, now, otlpMaxRequestBytes); err != nil {
 			b.Fatal(err)
 		}
 	}

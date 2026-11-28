@@ -56,9 +56,6 @@ type MetricsStore struct {
 	headersOpenMetrics []string
 	headersTextPlain   []string
 	metricNames        []string
-	// familyMetadata describes each family as declared by its header, for
-	// consumers other than WriteAll that read the rendered families.
-	familyMetadata []FamilyMetadata
 
 	// objectLimit is the maximum number of objects kept in the store, 0 means
 	// no limit. objectCount tracks the number of objects currently stored and
@@ -109,7 +106,6 @@ func NewMetricsStore(headers []string, generateFunc func(any) []metric.FamilyInt
 		headersOpenMetrics:    headersOpenMetrics,
 		headersTextPlain:      headersTextPlain,
 		metricNames:           metricNames,
-		familyMetadata:        parseFamilyMetadata(headers),
 		metrics:               &sync.Map{},
 		lastResourceVersion:   &rv,
 		lastResourceVersionMu: &sync.RWMutex{},

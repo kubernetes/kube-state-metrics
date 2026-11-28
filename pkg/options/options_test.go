@@ -21,6 +21,7 @@ import (
 	"math"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -290,5 +291,78 @@ func TestOptionsClone(t *testing.T) {
 	}
 	if opts.Port != 8080 {
 		t.Errorf("Port changed through clone: %d", opts.Port)
+	}
+}
+
+func TestValidateOTLP(t *testing.T) {
+	valid := func() *Options {
+		return &Options{
+			EnableOTLPExport: true,
+			OTLPEndpoint:     "localhost:4317",
+			OTLPProtocol:     "grpc",
+			OTLPInterval:     60 * time.Second,
+			OTLPCompression:  "gzip",
+		}
+	}
+
+	for _, tt := range []struct {
+		name    string
+		mutate  func(*Options)
+		wantErr string
+	}{
+		{name: "valid grpc"},
+		{name: "valid http", mutate: func(o *Options) { o.OTLPProtocol = "http" }},
+		{
+			name:    "missing endpoint",
+			mutate:  func(o *Options) { o.OTLPEndpoint = "" },
+			wantErr: "--otlp-endpoint must be set",
+		},
+		{
+			name:    "unknown protocol",
+			mutate:  func(o *Options) { o.OTLPProtocol = "thrift" },
+			wantErr: "--otlp-protocol must be either",
+		},
+		{
+			name:    "zero interval",
+			mutate:  func(o *Options) { o.OTLPInterval = 0 },
+			wantErr: "must be greater than 0",
+		},
+		{
+			name:    "negative interval",
+			mutate:  func(o *Options) { o.OTLPInterval = -time.Second },
+			wantErr: "must be greater than 0",
+		},
+		{name: "gzip compression", mutate: func(o *Options) { o.OTLPCompression = "gzip" }},
+		{name: "no compression", mutate: func(o *Options) { o.OTLPCompression = "none" }},
+		{
+			name:    "empty compression",
+			mutate:  func(o *Options) { o.OTLPCompression = "" },
+			wantErr: "must be either 'gzip' or 'none'",
+		},
+		{
+			name:    "unknown compression",
+			mutate:  func(o *Options) { o.OTLPCompression = "brotli" },
+			wantErr: "must be either 'gzip' or 'none'",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			o := valid()
+			if tt.mutate != nil {
+				tt.mutate(o)
+			}
+			err := o.ValidateOTLP()
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("expected an error containing %q", tt.wantErr)
+			}
+			if !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("error = %q, want it to contain %q", err, tt.wantErr)
+			}
+		})
 	}
 }

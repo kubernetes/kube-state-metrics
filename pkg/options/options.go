@@ -296,20 +296,26 @@ func (o *Options) Validate() error {
 	}
 
 	if o.EnableOTLPExport {
-		if o.OTLPEndpoint == "" {
-			return fmt.Errorf("--otlp-endpoint must be set when --enable-otlp-export is true")
-		}
-		if o.OTLPProtocol != "grpc" && o.OTLPProtocol != "http" {
-			return fmt.Errorf("--otlp-protocol must be either 'grpc' or 'http'")
-		}
-		// time.NewTicker panics on a non-positive interval.
-		if o.OTLPInterval <= 0 {
-			return fmt.Errorf("value for --otlp-interval=%s must be greater than 0", o.OTLPInterval)
-		}
-		if o.OTLPCompression != "gzip" && o.OTLPCompression != "none" {
-			return fmt.Errorf("value for --otlp-compression=%s must be either 'gzip' or 'none'", o.OTLPCompression)
-		}
+		return o.ValidateOTLP()
 	}
 
+	return nil
+}
+
+// ValidateOTLP checks the OTLP export options.
+func (o *Options) ValidateOTLP() error {
+	if o.OTLPEndpoint == "" {
+		return fmt.Errorf("--otlp-endpoint must be set when --enable-otlp-export is true")
+	}
+	if o.OTLPProtocol != "grpc" && o.OTLPProtocol != "http" {
+		return fmt.Errorf("--otlp-protocol must be either 'grpc' or 'http', got %q", o.OTLPProtocol)
+	}
+	// time.NewTicker panics on a non-positive interval.
+	if o.OTLPInterval <= 0 {
+		return fmt.Errorf("value for --otlp-interval=%s must be greater than 0", o.OTLPInterval)
+	}
+	if o.OTLPCompression != "gzip" && o.OTLPCompression != "none" {
+		return fmt.Errorf("value for --otlp-compression=%q must be either 'gzip' or 'none'", o.OTLPCompression)
+	}
 	return nil
 }

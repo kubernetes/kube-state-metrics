@@ -18,6 +18,7 @@ package metricshandler
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -38,10 +39,6 @@ import (
 const (
 	// otlpExporterInitTimeout bounds construction of the exporter.
 	otlpExporterInitTimeout = 5 * time.Second
-	// otlpInitialRetryBackoff and otlpMaxRetryBackoff bound the wait between
-	// attempts to construct the exporter.
-	otlpInitialRetryBackoff = time.Second
-	otlpMaxRetryBackoff     = time.Minute
 	// otlpShutdownTimeout bounds the final flush. The context handed to
 	// RunOTLPExport is already cancelled by then, so without a bound of its own
 	// an unreachable collector would stall process shutdown indefinitely.
@@ -58,11 +55,12 @@ var pluginScope = instrumentation.Scope{
 	Version: version.Version,
 }
 
-// RunOTLPExport runs the OTLP exporter loop. self is kube-state-metrics' own
-// telemetry registry, which is exported along with the stores: a push-only
-// deployment never scrapes the telemetry port, so it has no other view of
-// kube_state_metrics_watch_total{result="error"} or the config-reload gauges.
-func (m *MetricsHandler) RunOTLPExport(ctx context.Context, self prometheus.Gatherer) error {
+// RunOTLPExport runs the OTLP exporter loop. reg is kube-state-metrics' own
+// telemetry registry. It is exported along with the stores, because a push-only
+// deployment never scrapes the telemetry port and so has no other view of
+// kube_state_metrics_watch_total{result="error"}, the config-reload gauges, or
+// the OTLP requests that failed, which are counted in it.
+func (m *MetricsHandler) RunOTLPExport(ctx context.Context, reg *prometheus.Registry) error {
 	if !m.opts.EnableOTLPExport {
 		return nil
 	}
@@ -75,18 +73,30 @@ func (m *MetricsHandler) RunOTLPExport(ctx context.Context, self prometheus.Gath
 
 	klog.InfoS("Starting OTLP exporter", "endpoint", m.opts.OTLPEndpoint, "protocol", m.opts.OTLPProtocol, "interval", m.opts.OTLPInterval)
 
-	exporter, err := newOTLPExporterWithRetry(ctx, m.opts)
+	// Building the exporter does not contact the collector, so an error is a
+	// misconfiguration that retrying would not fix.
+	exporter, err := newOTLPExporter(ctx, m.opts)
 	if err != nil {
-		// The context was cancelled while retrying, i.e. shutdown.
-		return nil
+		return fmt.Errorf("failed to create the OTLP exporter: %w", err)
 	}
 
-	res := otlpResource(m.opts)
-
-	// Cumulative sums are only interpretable against the point in time the
-	// counters started from. Every export reports the same start, which is when
-	// this exporter came up.
-	startTime := time.Now()
+	e := otlpExport{
+		exporter: exporter,
+		res:      otlpResource(m.opts),
+		requests: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "kube_state_metrics_otlp_export_requests_total",
+			Help: "Number of OTLP export requests sent, by result.",
+		}, []string{"result"}),
+		maxBytes: otlpMaxRequestBytes,
+	}
+	// Both series exist from the start, so an alert on errors sees a zero
+	// rather than nothing.
+	e.requests.WithLabelValues("success")
+	e.requests.WithLabelValues("error")
+	if reg != nil {
+		reg.MustRegister(e.requests)
+		e.self = reg
+	}
 
 	ticker := time.NewTicker(m.opts.OTLPInterval)
 	defer ticker.Stop()
@@ -96,7 +106,13 @@ func (m *MetricsHandler) RunOTLPExport(ctx context.Context, self prometheus.Gath
 		case <-ctx.Done():
 			return shutdownOTLPExporter(exporter)
 		case <-ticker.C:
-			if err := m.exportOTLP(ctx, exporter, res, self, startTime, time.Now(), otlpMaxRequestBytes); err != nil {
+			// An export may take up to an interval, so that against an
+			// unreachable collector exports do not pile up.
+			exportCtx, cancel := context.WithTimeout(ctx, m.opts.OTLPInterval)
+			err := m.exportOTLP(exportCtx, e, time.Now())
+			cancel()
+			// An export cut short by shutdown is expected.
+			if err != nil && ctx.Err() == nil {
 				klog.ErrorS(err, "Failed to export metrics to OTLP")
 			}
 		}
@@ -162,37 +178,6 @@ func instanceID(opts *options.Options) string {
 func hasServiceName(res *resource.Resource) bool {
 	name, ok := res.Set().Value("service.name")
 	return ok && !strings.HasPrefix(name.AsString(), "unknown_service")
-}
-
-// newOTLPExporterWithRetry keeps trying until the exporter is built or the
-// context is cancelled.
-//
-// Returning the error instead would end this run group actor, and the group
-// interrupts every other actor as soon as one returns -- so a push-path problem
-// would take the /metrics endpoint down with it. Flag validation still fails
-// fast, because that is a deterministic operator error caught before anything
-// starts; a construction failure is not necessarily permanent.
-func newOTLPExporterWithRetry(ctx context.Context, opts *options.Options) (metric.Exporter, error) {
-	backoff := otlpInitialRetryBackoff
-	for {
-		exporter, err := newOTLPExporter(ctx, opts)
-		if err == nil {
-			return exporter, nil
-		}
-
-		klog.ErrorS(err, "Failed to create the OTLP exporter, retrying",
-			"endpoint", opts.OTLPEndpoint, "protocol", opts.OTLPProtocol, "retryIn", backoff)
-
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(backoff):
-		}
-
-		if backoff *= 2; backoff > otlpMaxRetryBackoff {
-			backoff = otlpMaxRetryBackoff
-		}
-	}
 }
 
 // shutdownOTLPExporter flushes and closes the exporter. The context that drove

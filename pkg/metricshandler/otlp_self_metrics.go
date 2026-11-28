@@ -24,11 +24,12 @@ import (
 	dto "github.com/prometheus/client_model/go"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	"google.golang.org/protobuf/types/known/timestamppb"
 	"k8s.io/klog/v2"
 )
 
 // selfMetrics converts the self-telemetry registry into OTLP metrics.
-func selfMetrics(gatherer prometheus.Gatherer, startTime, now time.Time) []metricdata.Metrics {
+func selfMetrics(gatherer prometheus.Gatherer, now time.Time) []metricdata.Metrics {
 	if gatherer == nil {
 		return nil
 	}
@@ -42,7 +43,7 @@ func selfMetrics(gatherer prometheus.Gatherer, startTime, now time.Time) []metri
 
 	out := make([]metricdata.Metrics, 0, len(families))
 	for _, mf := range families {
-		md, ok := convertPrometheusFamily(mf, startTime, now)
+		md, ok := convertPrometheusFamily(mf, now)
 		if !ok {
 			continue
 		}
@@ -51,7 +52,10 @@ func selfMetrics(gatherer prometheus.Gatherer, startTime, now time.Time) []metri
 	return out
 }
 
-func convertPrometheusFamily(mf *dto.MetricFamily, startTime, now time.Time) (metricdata.Metrics, bool) {
+// convertPrometheusFamily converts one family. Counters and histograms report
+// the time client_golang created them as their start time; the ones that do
+// not carry it, such as those of the process collector, report none.
+func convertPrometheusFamily(mf *dto.MetricFamily, now time.Time) (metricdata.Metrics, bool) {
 	md := metricdata.Metrics{
 		Name:        mf.GetName(),
 		Description: mf.GetHelp(),
@@ -59,8 +63,7 @@ func convertPrometheusFamily(mf *dto.MetricFamily, startTime, now time.Time) (me
 
 	switch mf.GetType() {
 	case dto.MetricType_GAUGE, dto.MetricType_UNTYPED:
-		// Gauges carry no start time, as for the object metrics.
-		md.Data = metricdata.Gauge[float64]{DataPoints: numberPoints(mf, time.Time{}, now, func(m *dto.Metric) float64 {
+		md.Data = metricdata.Gauge[float64]{DataPoints: numberPoints(mf, now, func(m *dto.Metric) float64 {
 			if m.GetGauge() != nil {
 				return m.GetGauge().GetValue()
 			}
@@ -69,7 +72,7 @@ func convertPrometheusFamily(mf *dto.MetricFamily, startTime, now time.Time) (me
 
 	case dto.MetricType_COUNTER:
 		md.Data = metricdata.Sum[float64]{
-			DataPoints: numberPoints(mf, startTime, now, func(m *dto.Metric) float64 {
+			DataPoints: numberPoints(mf, now, func(m *dto.Metric) float64 {
 				return m.GetCounter().GetValue()
 			}),
 			IsMonotonic: true,
@@ -79,7 +82,7 @@ func convertPrometheusFamily(mf *dto.MetricFamily, startTime, now time.Time) (me
 	case dto.MetricType_HISTOGRAM:
 		points := make([]metricdata.HistogramDataPoint[float64], 0, len(mf.GetMetric()))
 		for _, m := range mf.GetMetric() {
-			points = append(points, histogramPoint(m, startTime, now))
+			points = append(points, histogramPoint(m, now))
 		}
 		md.Data = metricdata.Histogram[float64]{
 			DataPoints:  points,
@@ -98,13 +101,13 @@ func convertPrometheusFamily(mf *dto.MetricFamily, startTime, now time.Time) (me
 	return md, true
 }
 
-func numberPoints(mf *dto.MetricFamily, startTime, now time.Time, value func(*dto.Metric) float64) []metricdata.DataPoint[float64] {
+func numberPoints(mf *dto.MetricFamily, now time.Time, value func(*dto.Metric) float64) []metricdata.DataPoint[float64] {
 	points := make([]metricdata.DataPoint[float64], 0, len(mf.GetMetric()))
 	for _, m := range mf.GetMetric() {
 		points = append(points, metricdata.DataPoint[float64]{
 			Attributes: labelsToAttributes(m.GetLabel()),
 			Value:      value(m),
-			StartTime:  startTime,
+			StartTime:  createdTime(m.GetCounter().GetCreatedTimestamp()),
 			Time:       now,
 		})
 	}
@@ -113,7 +116,7 @@ func numberPoints(mf *dto.MetricFamily, startTime, now time.Time, value func(*dt
 
 // histogramPoint converts Prometheus' cumulative buckets into OTLP's explicit
 // bounds plus per-bucket counts.
-func histogramPoint(m *dto.Metric, startTime, now time.Time) metricdata.HistogramDataPoint[float64] {
+func histogramPoint(m *dto.Metric, now time.Time) metricdata.HistogramDataPoint[float64] {
 	h := m.GetHistogram()
 
 	var (
@@ -138,13 +141,22 @@ func histogramPoint(m *dto.Metric, startTime, now time.Time) metricdata.Histogra
 
 	return metricdata.HistogramDataPoint[float64]{
 		Attributes:   labelsToAttributes(m.GetLabel()),
-		StartTime:    startTime,
+		StartTime:    createdTime(h.GetCreatedTimestamp()),
 		Time:         now,
 		Count:        h.GetSampleCount(),
 		Sum:          h.GetSampleSum(),
 		Bounds:       bounds,
 		BucketCounts: bucketCounts,
 	}
+}
+
+// createdTime returns the time a created timestamp holds, or the zero time
+// when there is none.
+func createdTime(ts *timestamppb.Timestamp) time.Time {
+	if ts == nil {
+		return time.Time{}
+	}
+	return ts.AsTime()
 }
 
 func labelsToAttributes(pairs []*dto.LabelPair) attribute.Set {

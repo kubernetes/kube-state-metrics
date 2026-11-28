@@ -307,6 +307,11 @@ func (o *Options) ValidateOTLP() error {
 	if o.OTLPEndpoint == "" {
 		return fmt.Errorf("--otlp-endpoint must be set when --enable-otlp-export is true")
 	}
+	// The exporters take a host and port; a URL fails to parse for HTTP and to
+	// resolve for gRPC, and only once it is used.
+	if strings.Contains(o.OTLPEndpoint, "/") {
+		return fmt.Errorf("--otlp-endpoint must be a host and optional port, without a scheme or path, got %q; set the path with --otlp-url-path", o.OTLPEndpoint)
+	}
 	if o.OTLPProtocol != "grpc" && o.OTLPProtocol != "http" {
 		return fmt.Errorf("--otlp-protocol must be either 'grpc' or 'http', got %q", o.OTLPProtocol)
 	}

@@ -3,7 +3,7 @@
 > [!WARNING]
 > This feature is experimental and may change or be removed in future releases.
 
-`kube-state-metrics` supports exporting metrics via the [OpenTelemetry Protocol (OTLP)](https://opentelemetry.io/docs/specs/otel/protocol/). This allows you to push metrics directly to an OTLP-compatible backend (e.g., OpenTelemetry Collector, Prometheus with OTLP receiver, Jaeger, etc.) instead of or in addition to scraping the `/metrics` endpoint.
+`kube-state-metrics` supports exporting metrics via the [OpenTelemetry Protocol (OTLP)](https://opentelemetry.io/docs/specs/otel/protocol/). This allows you to push metrics directly to an OTLP-compatible backend (e.g., the OpenTelemetry Collector, or Prometheus with its OTLP receiver) instead of or in addition to scraping the `/metrics` endpoint.
 
 ## Configuration
 
@@ -44,8 +44,8 @@ kube-state-metrics \
   --otlp-protocol=http
 ```
 
-Passing a full URL such as `https://otel-collector.example.com:4318/v1/metrics`
-fails at startup with an "invalid port" parse error.
+A full URL such as `https://otel-collector.example.com:4318/v1/metrics` is
+rejected at startup, for both protocols.
 
 ## Metric conversion
 
@@ -62,14 +62,18 @@ carried across as the OTLP metric description.
 The exporter reads the same rendered metrics that `/metrics` serves, so an
 export carries exactly the series a scrape would, after the same allow and deny
 lists and sharding. The data points of a metric are grouped into as few OTLP
-metrics as possible. Cumulative sums report the time the exporter started as
-their start timestamp; gauges carry no start timestamp.
+metrics as possible. Data points carry no start timestamp: gauges have none, and
+counters such as `kube_pod_container_status_restarts_total` count over the
+lifetime of an object, from a point the exporter does not know. Reporting the
+time the exporter started instead would make every restart of kube-state-metrics
+look like a counter reset.
 
 A cluster's metrics are usually far larger than the 4 MiB the OpenTelemetry
 Collector accepts in one gRPC message by default, so each export is sent as a
-series of requests of at most about 2 MiB each, before compression. If a
-request fails, the rest of that export is skipped and the next interval sends
-everything again.
+series of requests of at most about 2 MiB each, before compression. A failed
+request does not stop the rest of the export, but an export ends once it has
+run for `--otlp-interval`, so that exports against an unreachable collector do
+not pile up. The next interval sends everything again.
 
 Exported batches carry the resource attributes `service.name=kube-state-metrics`,
 `service.version` and `service.instance.id`. The instance id is taken from
@@ -85,7 +89,11 @@ multi-cluster setup. They are read once, when the process starts.
 kube-state-metrics' own telemetry (the `kube_state_metrics_*` families otherwise
 served on the telemetry port) is exported too, so a push-only deployment can
 still alert on `kube_state_metrics_watch_total{result="error"}` and the
-config-reload metrics. Prometheus summaries among them are skipped: the OTLP
+config-reload metrics. They are sent first, in a request of their own, so they
+arrive even when later requests fail, and
+`kube_state_metrics_otlp_export_requests_total{result="error"}` counts the
+requests that failed. Counters and histograms report the time they were created
+as their start timestamp. Prometheus summaries among them are skipped: the OTLP
 Summary type exists only for backwards compatibility.
 
 Metric units are not populated. kube-state-metrics has no family-level unit

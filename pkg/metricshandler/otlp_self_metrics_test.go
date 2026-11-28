@@ -59,8 +59,7 @@ func TestSelfMetricsConversion(t *testing.T) {
 	reg.MustRegister(counter, gauge, hist, summary)
 
 	now := time.Unix(1700000000, 0)
-	start := now.Add(-time.Hour)
-	got := selfMetrics(reg, start, now)
+	got := selfMetrics(reg, now)
 
 	if len(got) != 3 {
 		names := []string{}
@@ -82,8 +81,13 @@ func TestSelfMetricsConversion(t *testing.T) {
 	if len(sum.DataPoints) != 1 || sum.DataPoints[0].Value != 3 {
 		t.Errorf("unexpected counter data points: %+v", sum.DataPoints)
 	}
+	// client_golang records when a counter was created, the point it counts
+	// from.
 	if sum.DataPoints[0].StartTime.IsZero() {
 		t.Error("counter data point has no StartTime")
+	}
+	if !findMetric(t, got, "kube_state_metrics_list_objects").Data.(metricdata.Gauge[float64]).DataPoints[0].StartTime.IsZero() {
+		t.Error("gauge data point has a StartTime")
 	}
 	if c.Description != "Number of list calls." {
 		t.Errorf("help text not carried through: %q", c.Description)
@@ -115,7 +119,7 @@ func TestSelfMetricsConversion(t *testing.T) {
 }
 
 func TestSelfMetricsNilGatherer(t *testing.T) {
-	if got := selfMetrics(nil, time.Now(), time.Now()); got != nil {
+	if got := selfMetrics(nil, time.Now()); got != nil {
 		t.Errorf("expected no metrics without a gatherer, got %d", len(got))
 	}
 }

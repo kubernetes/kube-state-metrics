@@ -70,17 +70,26 @@ look like a counter reset.
 
 A cluster's metrics are usually far larger than the 4 MiB the OpenTelemetry
 Collector accepts in one gRPC message by default, so each export is sent as a
-series of requests of at most about 2 MiB each, before compression. A failed
+series of requests of at most about 2 MiB each, before compression. A request
+that fails with a retryable error is retried for up to 10 seconds. A failed
 request does not stop the rest of the export, but an export ends once it has
 run for `--otlp-interval`, so that exports against an unreachable collector do
 not pile up. The next interval sends everything again.
 
 The first export goes out as soon as every store has completed its initial list,
 rather than one interval after startup, and a last export goes out on shutdown,
-bounded to 5 seconds. A restart or config reload therefore leaves a gap of about
-the time the stores take to sync, rather than up to two intervals. A store that
-never syncs, for example for lack of RBAC permissions, delays the first export
-until the first interval has passed.
+bounded to 5 seconds, unless the stores have not synced yet. A restart or config
+reload therefore leaves a gap of about the time the stores take to sync, rather
+than up to two intervals. A store that never syncs, for example for lack of RBAC
+permissions, delays the first export until the first interval has passed. With
+OTLP export enabled, shutdown can take up to 6 seconds longer, so leave that
+much more room between `--shutdown-delay` and the pod's
+`terminationGracePeriodSeconds`.
+
+`--otlp-compression=none` takes precedence over `OTEL_EXPORTER_OTLP_COMPRESSION`.
+With `--otlp-protocol=grpc`, the OpenTelemetry SDK then logs an "invalid
+compression type" error once at startup; it is expected, and compression is
+off.
 
 Exported batches carry the resource attributes `service.name=kube-state-metrics`,
 `service.version` and `service.instance.id`. The instance id is taken from

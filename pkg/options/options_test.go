@@ -323,6 +323,7 @@ func TestValidateOTLP(t *testing.T) {
 			wantErr: "without a scheme or path",
 		},
 		{name: "IPv6 endpoint", mutate: func(o *Options) { o.OTLPEndpoint = "[::1]:4317" }},
+		{name: "gRPC unix socket", mutate: func(o *Options) { o.OTLPEndpoint = "unix:///var/run/otel/otlp.sock" }},
 		{
 			name:    "unknown protocol",
 			mutate:  func(o *Options) { o.OTLPProtocol = "thrift" },

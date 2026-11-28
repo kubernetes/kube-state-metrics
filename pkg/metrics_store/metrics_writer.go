@@ -106,7 +106,7 @@ func (m *MetricsWriter) Families() []FamilyMetadata {
 // list.
 func (m *MetricsWriter) Synced() bool {
 	for _, s := range m.stores {
-		if s.LastStoreSyncResourceVersion() == "" {
+		if !s.HasSynced() {
 			return false
 		}
 	}
@@ -309,6 +309,7 @@ func SanitizeHeaders(contentType expfmt.Format, writers MetricsWriterList) Metri
 				metrics:               store.metrics,
 				lastResourceVersion:   store.lastResourceVersion,
 				lastResourceVersionMu: store.lastResourceVersionMu,
+				synced:                store.synced,
 			}
 			if i == 0 {
 				clonedHeaders := make([]string, len(store.headers))

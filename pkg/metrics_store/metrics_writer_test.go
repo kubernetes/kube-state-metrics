@@ -795,7 +795,8 @@ func TestRangeObjects(t *testing.T) {
 
 func TestSynced(t *testing.T) {
 	headers := []string{"# HELP kube_x X.\n# TYPE kube_x gauge"}
-	a, b := NewMetricsStore(headers, nil), NewMetricsStore(headers, nil)
+	gen := func(any) []metric.FamilyInterface { return []metric.FamilyInterface{&metric.Family{Name: "kube_x"}} }
+	a, b := NewMetricsStore(headers, gen), NewMetricsStore(headers, gen)
 	w := NewMetricsWriter("test", a, b)
 	if w.Synced() {
 		t.Fatal("Synced before any store listed")
@@ -803,10 +804,19 @@ func TestSynced(t *testing.T) {
 	if err := a.Replace(nil, "1"); err != nil {
 		t.Fatal(err)
 	}
-	if w.Synced() {
-		t.Fatal("Synced with one store not listed")
+	// Add records an object's resource version as the store's, as it does
+	// for each object while Replace stores the initial list.
+	pod := &v1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "p", ResourceVersion: "5"}}
+	if err := b.Add(pod); err != nil {
+		t.Fatal(err)
 	}
-	b.Bookmark("2")
+	b.Bookmark("6")
+	if w.Synced() {
+		t.Fatal("Synced with one store's initial list not stored")
+	}
+	if err := b.Replace([]any{pod}, "7"); err != nil {
+		t.Fatal(err)
+	}
 	if !w.Synced() {
 		t.Fatal("not Synced after every store listed")
 	}

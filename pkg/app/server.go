@@ -330,9 +330,9 @@ func RunKubeStateMetrics(ctx context.Context, opts *options.Options) error {
 	storesCtx, stopStores := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopStores()
 
-	// Run OTLP Exporter. It stops with the stores rather than with ctx: its
-	// returning would end the run group, cutting --shutdown-delay short, and
-	// the stores keep being exported while the servers drain.
+	// Run OTLP Exporter. Its context derives from the stores' rather than
+	// ctx, so that it stops with the run group: returning on ctx would end
+	// the group early, cutting --shutdown-delay short.
 	if opts.EnableOTLPExport {
 		ctxOTLP, cancelOTLP := context.WithCancel(storesCtx)
 		g.Add(func() error {

@@ -19,6 +19,7 @@ package metricshandler
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -46,20 +47,42 @@ const (
 	otlpMetricOverhead = 24
 )
 
-// exportOTLP sends the metrics of every store, followed by kube-state-metrics'
-// own telemetry from self, to exporter.
+// otlpExport is where an export goes and what it sends besides the stores.
+type otlpExport struct {
+	exporter metric.Exporter
+	res      *resource.Resource
+	// self is kube-state-metrics' own telemetry; nil exports none.
+	self prometheus.Gatherer
+	// requests counts the requests sent, by result; nil counts none.
+	requests *prometheus.CounterVec
+	// maxBytes bounds the estimated size of one request.
+	maxBytes int
+}
+
+// exportOTLP sends kube-state-metrics' own telemetry, then the metrics of
+// every store, to e.exporter.
 //
 // The metrics are read from the families the stores render for /metrics, so
 // the export carries exactly the series a scrape would. They are sent in
-// requests of an estimated maxBytes or less, built and sent one at a time, so
+// requests of an estimated e.maxBytes or less, built and sent one at a time, so
 // the memory an export takes is bounded by one request rather than the size of
-// the cluster. The first request that fails ends the export.
-func (m *MetricsHandler) exportOTLP(ctx context.Context, exporter metric.Exporter, res *resource.Resource, self prometheus.Gatherer, startTime, now time.Time, maxBytes int) error {
+// the cluster.
+//
+// A failed request does not end the export, so a request the collector keeps
+// rejecting does not hold back the ones after it; ctx does, which bounds how
+// long an export against an unreachable collector takes.
+func (m *MetricsHandler) exportOTLP(ctx context.Context, e otlpExport, now time.Time) error {
 	m.mtx.RLock()
 	writers := m.metricsWriters
 	m.mtx.RUnlock()
 
-	b := newOTLPBatcher(ctx, exporter, res, startTime, now, maxBytes)
+	b := newOTLPBatcher(ctx, e, now)
+	// The self telemetry goes first and on its own, so that it arrives even
+	// when later requests fail: it is what tells a push-only deployment that
+	// they do.
+	if err := b.flush(selfMetrics(e.self, now)...); err != nil {
+		return b.err()
+	}
 	var objects [][][]byte
 	for _, w := range writers {
 		objects = objects[:0]
@@ -82,12 +105,13 @@ func (m *MetricsHandler) exportOTLP(ctx context.Context, exporter metric.Exporte
 					continue
 				}
 				if err := b.addFamily(family, cumulative, families[i]); err != nil {
-					return err
+					return b.err()
 				}
 			}
 		}
 	}
-	return b.flush(selfMetrics(self, startTime, now)...)
+	_ = b.flush()
+	return b.err()
 }
 
 // otlpCumulative reports whether a family of the given type is exported as a
@@ -106,12 +130,14 @@ func otlpCumulative(familyType string) (cumulative, ok bool) {
 // otlpBatcher collects data points into export requests and sends each request
 // once it reaches its size limit.
 type otlpBatcher struct {
-	ctx       context.Context
-	exporter  metric.Exporter
-	res       *resource.Resource
-	startTime time.Time
-	now       time.Time
-	maxBytes  int
+	ctx context.Context
+	otlpExport
+	now time.Time
+
+	// sent and failed count the requests sent so far, and firstErr is the
+	// error of the first that failed.
+	sent, failed int
+	firstErr     error
 
 	// size is the estimated encoded size of the pending request.
 	size int
@@ -138,22 +164,28 @@ type otlpMetric struct {
 	points      []metricdata.DataPoint[float64]
 }
 
-func newOTLPBatcher(ctx context.Context, exporter metric.Exporter, res *resource.Resource, startTime, now time.Time, maxBytes int) *otlpBatcher {
+func newOTLPBatcher(ctx context.Context, e otlpExport, now time.Time) *otlpBatcher {
 	return &otlpBatcher{
-		ctx:       ctx,
-		exporter:  exporter,
-		res:       res,
-		startTime: startTime,
-		now:       now,
-		maxBytes:  maxBytes,
-		byName:    map[string]*otlpMetric{},
-		keys:      map[string]string{},
-		values:    map[string]string{},
+		ctx:        ctx,
+		otlpExport: e,
+		now:        now,
+		byName:     map[string]*otlpMetric{},
+		keys:       map[string]string{},
+		values:     map[string]string{},
 	}
 }
 
+// err summarises the requests that failed, if any.
+func (b *otlpBatcher) err() error {
+	if b.failed == 0 {
+		return nil
+	}
+	return fmt.Errorf("%d of %d OTLP export requests failed, the first with: %w", b.failed, b.sent, b.firstErr)
+}
+
 // addFamily adds a data point for every line of a rendered family, sending the
-// pending request first whenever a point would take it past the size limit.
+// pending request first whenever a point would take it past the size limit. It
+// returns an error once the export has to stop.
 func (b *otlpBatcher) addFamily(family metricsstore.FamilyMetadata, cumulative bool, rendered []byte) error {
 	for len(rendered) > 0 {
 		line := rendered
@@ -199,20 +231,20 @@ func (b *otlpBatcher) addFamily(family metricsstore.FamilyMetadata, cumulative b
 			b.metrics = append(b.metrics, m)
 		}
 
-		dp := metricdata.DataPoint[float64]{Attributes: attrs, Value: value, Time: b.now}
-		// A start time only means something for a cumulative sum: it is the
-		// point the sum counts from.
-		if cumulative {
-			dp.StartTime = b.startTime
-		}
-		m.points = append(m.points, dp)
+		// No start time: a gauge has none, and kube-state-metrics' counters
+		// count over the lifetime of an object, from a point the rendered
+		// line does not carry. The time the exporter started would be wrong,
+		// and read as a reset.
+		m.points = append(m.points, metricdata.DataPoint[float64]{Attributes: attrs, Value: value, Time: b.now})
 		b.size += size + metricSize
 	}
 	return nil
 }
 
 // flush sends the pending request, with extra appended to its metrics, if there
-// is anything to send, and resets the batcher for the next.
+// is anything to send, and resets the batcher for the next. A failed request is
+// recorded; flush returns an error only once ctx is done and the export has to
+// stop.
 func (b *otlpBatcher) flush(extra ...metricdata.Metrics) error {
 	if len(b.metrics) == 0 && len(extra) == 0 {
 		return nil
@@ -252,7 +284,23 @@ func (b *otlpBatcher) flush(extra ...metricdata.Metrics) error {
 	clear(b.byName)
 	clear(b.values)
 	b.size = 0
-	return err
+
+	b.sent++
+	result := "success"
+	if err != nil {
+		result = "error"
+		b.failed++
+		if b.firstErr == nil {
+			b.firstErr = err
+		}
+	}
+	if b.requests != nil {
+		b.requests.WithLabelValues(result).Inc()
+	}
+	if err != nil {
+		return b.ctx.Err()
+	}
+	return nil
 }
 
 // parseLine parses one line of the text exposition format as kube-state-metrics

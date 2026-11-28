@@ -318,6 +318,12 @@ func TestValidateOTLP(t *testing.T) {
 			wantErr: "--otlp-endpoint must be set",
 		},
 		{
+			name:    "endpoint URL",
+			mutate:  func(o *Options) { o.OTLPEndpoint = "https://collector:4318/v1/metrics" },
+			wantErr: "without a scheme or path",
+		},
+		{name: "IPv6 endpoint", mutate: func(o *Options) { o.OTLPEndpoint = "[::1]:4317" }},
+		{
 			name:    "unknown protocol",
 			mutate:  func(o *Options) { o.OTLPProtocol = "thrift" },
 			wantErr: "--otlp-protocol must be either",

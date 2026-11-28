@@ -18,8 +18,8 @@ package metricshandler
 
 import (
 	"context"
-	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -94,53 +94,19 @@ func TestOTLPResourceRespectsEnvironment(t *testing.T) {
 	})
 }
 
-// A failure to build the exporter must not end the run group actor, because the
-// group interrupts every other actor -- including the /metrics server -- as soon
-// as one returns.
-func TestNewOTLPExporterWithRetryStopsOnContextCancel(t *testing.T) {
-	o := &options.Options{
-		EnableOTLPExport: true,
-		// A scheme and path make WithEndpoint fail to parse, so construction
-		// keeps failing and the retry loop keeps going.
-		OTLPEndpoint: "http://example.com:4318/v1/metrics",
-		OTLPProtocol: "http",
-		OTLPInterval: time.Second,
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-	defer cancel()
-
-	done := make(chan error, 1)
-	go func() {
-		_, err := newOTLPExporterWithRetry(ctx, o)
-		done <- err
-	}()
-
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf("expected the retry loop to end on context cancellation, got %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("retry loop did not return after the context was cancelled")
-	}
-}
-
-// The same failure, driven through RunOTLPExport: it must return nil on
-// shutdown rather than surfacing the construction error.
-func TestRunOTLPExportSurvivesAnUnbuildableExporter(t *testing.T) {
+// Building the exporter does not contact the collector, so a failure is a
+// misconfiguration and ends the run at startup instead of being retried.
+func TestRunOTLPExportFailsOnAnEndpointURL(t *testing.T) {
 	m := &MetricsHandler{opts: &options.Options{
 		EnableOTLPExport: true,
-		OTLPEndpoint:     "http://example.com:4318/v1/metrics",
+		OTLPEndpoint:     "https://example.com:4318/v1/metrics",
 		OTLPProtocol:     "http",
 		OTLPInterval:     time.Second,
 		OTLPCompression:  "none",
 	}}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-	defer cancel()
-
-	if err := m.RunOTLPExport(ctx, nil); err != nil {
-		t.Errorf("RunOTLPExport should not report a construction failure as an actor error, got %v", err)
+	err := m.RunOTLPExport(context.Background(), nil)
+	if err == nil || !strings.Contains(err.Error(), "without a scheme or path") {
+		t.Errorf("err = %v, want the endpoint rejected", err)
 	}
 }

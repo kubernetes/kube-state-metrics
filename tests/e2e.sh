@@ -275,6 +275,9 @@ function test_otlp() {
     echo "OTLP resource attributes: ${TARGET_INFO}"
 
     kubectl delete -k ./examples/standard/
+    # The main tests reuse the Service, which must not route to this pod's
+    # kube_pod_info-only metrics while it terminates.
+    kubectl wait --for=delete pod -l app.kubernetes.io/name=kube-state-metrics -n kube-system --timeout=120s
     rm ./tests/e2e/otlp/deployment-temp.yaml
 
     stop_prometheus_port_forward

@@ -29,6 +29,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
 	"go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
@@ -122,9 +124,8 @@ func TestExportOTLPConvertsRenderedFamilies(t *testing.T) {
 	}
 
 	now := time.Unix(1700000000, 0)
-	start := now.Add(-time.Hour)
 	exp := &recordingExporter{}
-	if err := newOTLPTestHandler(t, store).exportOTLP(context.Background(), exp, resource.Empty(), nil, start, now, otlpMaxRequestBytes); err != nil {
+	if err := newOTLPTestHandler(t, store).exportOTLP(context.Background(), otlpExport{exporter: exp, res: resource.Empty(), maxBytes: otlpMaxRequestBytes}, now); err != nil {
 		t.Fatal(err)
 	}
 
@@ -153,9 +154,10 @@ func TestExportOTLPConvertsRenderedFamilies(t *testing.T) {
 			if !dp.Time.Equal(now) {
 				t.Errorf("%s: time = %v, want %v", name, dp.Time, now)
 			}
-			// A start time only means something for a cumulative sum.
-			if wantStart := m.cumulative; dp.StartTime.Equal(start) != wantStart || (!wantStart && !dp.StartTime.IsZero()) {
-				t.Errorf("%s: start time = %v, cumulative %v", name, dp.StartTime, m.cumulative)
+			// The counters count from a point the rendered line does not
+			// carry, so no start time is claimed.
+			if !dp.StartTime.IsZero() {
+				t.Errorf("%s: start time = %v, want none", name, dp.StartTime)
 			}
 		}
 	}
@@ -226,7 +228,7 @@ func TestExportOTLPSplitsIntoBoundedRequests(t *testing.T) {
 
 	const maxBytes = 64 << 10
 	now := time.Now()
-	if err := newOTLPTestHandler(t, store).exportOTLP(context.Background(), exp, resource.Default(), nil, now, now, maxBytes); err != nil {
+	if err := newOTLPTestHandler(t, store).exportOTLP(context.Background(), otlpExport{exporter: exp, res: resource.Default(), maxBytes: maxBytes}, now); err != nil {
 		t.Fatal(err)
 	}
 
@@ -245,25 +247,78 @@ func TestExportOTLPSplitsIntoBoundedRequests(t *testing.T) {
 	}
 }
 
-// Once a request fails, the rest of the export would most likely fail the same
-// way, each after a timeout, so it is abandoned.
-func TestExportOTLPStopsAtFirstFailedRequest(t *testing.T) {
-	exp := &recordingExporter{err: errors.New("collector unavailable")}
-	now := time.Now()
-	err := newOTLPTestHandler(t, newBenchStore(t, 100, 40)).exportOTLP(context.Background(), exp, resource.Empty(), nil, now, now, 16<<10)
-	if err == nil {
+// A request the collector rejects must not hold back the ones after it, and the
+// self telemetry, which counts the failures, goes first.
+func TestExportOTLPContinuesAfterAFailedRequest(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	requests := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "requests_total", Help: "Requests."}, []string{"result"})
+	requests.WithLabelValues("success")
+	reg.MustRegister(requests)
+	exp := &failingExporter{fail: map[int]bool{2: true}}
+	e := otlpExport{exporter: exp, res: resource.Empty(), self: reg, requests: requests, maxBytes: 16 << 10}
+
+	err := newOTLPTestHandler(t, newBenchStore(t, 100, 40)).exportOTLP(context.Background(), e, time.Now())
+	if err == nil || !strings.Contains(err.Error(), "1 of ") {
+		t.Fatalf("err = %v, want one failed request reported", err)
+	}
+	if exp.calls < 4 {
+		t.Errorf("sent %d requests, want the export to go on after the second failed", exp.calls)
+	}
+	if got := testutil.ToFloat64(requests.WithLabelValues("error")); got != 1 {
+		t.Errorf("error requests = %v, want 1", got)
+	}
+	if got := testutil.ToFloat64(requests.WithLabelValues("success")); got != float64(exp.calls-1) {
+		t.Errorf("successful requests = %v, want %d", got, exp.calls-1)
+	}
+	if exp.first != "requests_total" {
+		t.Errorf("first request carried %q, want only the self telemetry", exp.first)
+	}
+}
+
+// Against an unreachable collector every request fails slowly; the context
+// bounds the export.
+func TestExportOTLPStopsWhenTheContextIsDone(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	exp := &failingExporter{fail: map[int]bool{1: true}, onFail: cancel}
+	e := otlpExport{exporter: exp, res: resource.Empty(), maxBytes: 16 << 10}
+
+	if err := newOTLPTestHandler(t, newBenchStore(t, 100, 40)).exportOTLP(ctx, e, time.Now()); err == nil {
 		t.Fatal("expected the export to fail")
 	}
-	if len(exp.requests) != 1 {
-		t.Errorf("sent %d requests, want the export to stop after the first failed", len(exp.requests))
+	if exp.calls != 1 {
+		t.Errorf("sent %d requests, want the export to stop once the context is done", exp.calls)
 	}
+}
+
+// failingExporter fails the requests whose 1-based numbers are in fail, and
+// records the name of the first metric of the first request.
+type failingExporter struct {
+	metric.Exporter
+	fail   map[int]bool
+	onFail func()
+	calls  int
+	first  string
+}
+
+func (e *failingExporter) Export(_ context.Context, rm *metricdata.ResourceMetrics) error {
+	e.calls++
+	if e.calls == 1 && len(rm.ScopeMetrics) > 0 && len(rm.ScopeMetrics[0].Metrics) > 0 {
+		e.first = rm.ScopeMetrics[0].Metrics[0].Name
+	}
+	if e.fail[e.calls] {
+		if e.onFail != nil {
+			e.onFail()
+		}
+		return errors.New("rejected")
+	}
+	return nil
 }
 
 func TestExportOTLPWithoutObjectsSendsNothing(t *testing.T) {
 	exp := &recordingExporter{}
 	now := time.Now()
 	store := metricsstore.NewMetricsStore([]string{"# HELP kube_x X.\n# TYPE kube_x gauge"}, nil)
-	if err := newOTLPTestHandler(t, store).exportOTLP(context.Background(), exp, resource.Empty(), nil, now, now, otlpMaxRequestBytes); err != nil {
+	if err := newOTLPTestHandler(t, store).exportOTLP(context.Background(), otlpExport{exporter: exp, res: resource.Empty(), maxBytes: otlpMaxRequestBytes}, now); err != nil {
 		t.Fatal(err)
 	}
 	if len(exp.requests) != 0 {
@@ -272,7 +327,7 @@ func TestExportOTLPWithoutObjectsSendsNothing(t *testing.T) {
 }
 
 func TestParseLineRejectsMalformedLines(t *testing.T) {
-	b := newOTLPBatcher(context.Background(), nil, nil, time.Time{}, time.Time{}, 0)
+	b := newOTLPBatcher(context.Background(), otlpExport{}, time.Time{})
 	for _, line := range []string{
 		`kube_x{a="1"`,
 		`kube_x{a="1} 1`,
@@ -314,11 +369,10 @@ func BenchmarkExportOTLP(b *testing.B) {
 		b.Fatal(err)
 	}
 
-	res := resource.Default()
+	e := otlpExport{exporter: exp, res: resource.Default(), maxBytes: otlpMaxRequestBytes}
 	b.ReportAllocs()
 	for b.Loop() {
-		now := time.Now()
-		if err := h.exportOTLP(context.Background(), exp, res, nil, now, now, otlpMaxRequestBytes); err != nil {
+		if err := h.exportOTLP(context.Background(), e, time.Now()); err != nil {
 			b.Fatal(err)
 		}
 	}

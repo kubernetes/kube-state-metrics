@@ -90,13 +90,16 @@ type Builder struct {
 	shard              int32
 	useAPIServerCache  bool
 	objectLimit        int64
+	// memoryReleaser returns the memory freed after the stores list their
+	// resources to the operating system.
+	memoryReleaser *memoryReleaser
 
 	GetGVKStopChan func(gvk string) chan struct{}
 }
 
 // NewBuilder returns a new builder.
 func NewBuilder() *Builder {
-	b := &Builder{}
+	b := &Builder{memoryReleaser: newMemoryReleaser()}
 	return b
 }
 
@@ -655,6 +658,7 @@ func (b *Builder) buildStores(
 			familyHeaders,
 			composedMetricGenFuncs,
 			b.objectLimitOption(expectedType, objectLimit),
+			metricsstore.WithReplaceHook(b.memoryReleaser.schedule),
 		)
 		if b.fieldSelectorFilter != "" {
 			klog.InfoS("FieldSelector is used", "fieldSelector", b.fieldSelectorFilter)
@@ -670,6 +674,7 @@ func (b *Builder) buildStores(
 			familyHeaders,
 			composedMetricGenFuncs,
 			b.objectLimitOption(expectedType, objectLimit),
+			metricsstore.WithReplaceHook(b.memoryReleaser.schedule),
 		)
 		if b.fieldSelectorFilter != "" {
 			klog.InfoS("FieldSelector is used", "fieldSelector", b.fieldSelectorFilter)
@@ -715,6 +720,7 @@ func (b *Builder) buildCustomResourceStores(resourceName string,
 			familyHeaders,
 			composedMetricGenFuncs,
 			b.objectLimitOption(expectedType, objectLimit),
+			metricsstore.WithReplaceHook(b.memoryReleaser.schedule),
 		)
 		if b.fieldSelectorFilter != "" {
 			klog.InfoS("FieldSelector is used", "fieldSelector", b.fieldSelectorFilter)
@@ -730,6 +736,7 @@ func (b *Builder) buildCustomResourceStores(resourceName string,
 			familyHeaders,
 			composedMetricGenFuncs,
 			b.objectLimitOption(expectedType, objectLimit),
+			metricsstore.WithReplaceHook(b.memoryReleaser.schedule),
 		)
 		klog.InfoS("FieldSelector is used", "fieldSelector", b.fieldSelectorFilter)
 		listWatcher := listWatchFunc(customResourceClient, ns, b.fieldSelectorFilter)

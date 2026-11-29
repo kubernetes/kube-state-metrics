@@ -17,43 +17,43 @@ limitations under the License.
 package store
 
 import (
-	"sync/atomic"
 	"testing"
 	"time"
+
+	testingclock "k8s.io/utils/clock/testing"
 )
 
 func TestMemoryReleaserDebounces(t *testing.T) {
-	var released atomic.Int32
-	r := &memoryReleaser{delay: 50 * time.Millisecond, release: func() { released.Add(1) }}
+	const delay = time.Second
+	fakeClock := testingclock.NewFakeClock(time.Now())
+	var released int
+	r := newMemoryReleaserWith(fakeClock, delay, func() { released++ })
 
-	waitFor := func(want int32) {
+	// The fake clock runs the release synchronously in Step. It also sends on
+	// the timer's channel, which holds one value and must be drained before
+	// the timer can fire again.
+	step := func(d time.Duration, want int) {
 		t.Helper()
-		deadline := time.Now().Add(5 * time.Second)
-		for released.Load() < want {
-			if time.Now().After(deadline) {
-				t.Fatalf("expected %d releases, got %d", want, released.Load())
-			}
-			time.Sleep(5 * time.Millisecond)
+		fakeClock.Step(d)
+		select {
+		case <-r.timer.C():
+		default:
 		}
-		// No further release may follow the ones expected.
-		time.Sleep(4 * r.delay)
-		if got := released.Load(); got != want {
-			t.Fatalf("expected %d releases, got %d", want, got)
+		if released != want {
+			t.Fatalf("expected %d releases, got %d", want, released)
 		}
 	}
 
-	// Stores finishing their lists within the delay share one release.
+	// Stores finishing their syncs within the delay of each other share one
+	// release.
 	for range 5 {
 		r.schedule()
+		step(delay/2, 0)
 	}
-	waitFor(1)
+	step(delay/2, 1)
+	step(10*delay, 1)
 
-	// A later list, such as a relist, releases again.
+	// A later sync, such as of a store built on a config change, releases again.
 	r.schedule()
-	waitFor(2)
-}
-
-func TestMemoryReleaserNil(_ *testing.T) {
-	var r *memoryReleaser
-	r.schedule()
+	step(delay, 2)
 }

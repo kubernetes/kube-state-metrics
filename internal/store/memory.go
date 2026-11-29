@@ -22,52 +22,42 @@ import (
 	"time"
 
 	"k8s.io/klog/v2"
+	"k8s.io/utils/clock"
 )
 
-// releaseMemoryDelay is how long no store may finish a list before the memory
-// freed by the lists is returned to the operating system. The stores of one
-// build finish their initial lists within this window of each other, so their
-// memory is returned once rather than once per store.
+// releaseMemoryDelay is how long no store may finish its initial sync before
+// memory is returned, so that the stores of one build share a single release.
 const releaseMemoryDelay = 5 * time.Second
 
-// memoryReleaser returns memory to the operating system after the stores
-// finish listing their resources.
-//
-// A full list holds every listed object at once, and the heap grows to fit
-// them. Once the store keeps only the generated metrics, most of that heap is
-// free, but the Go runtime keeps it mapped: the GC does not run again until
-// the heap reaches twice the live heap, and a GOMEMLIMIT above the current
-// usage does not make the scavenger return it. The process would keep its
-// peak resident memory until the next large allocation.
+// memoryReleaser returns memory to the operating system after the stores'
+// initial syncs. A list holds every object of the resource at once; without a
+// release, the runtime keeps that peak mapped after the store dropped the
+// objects, even below GOMEMLIMIT.
 type memoryReleaser struct {
-	delay   time.Duration
-	release func()
-
+	delay time.Duration
 	mu    sync.Mutex
-	timer *time.Timer
+	timer clock.Timer
 }
 
 func newMemoryReleaser() *memoryReleaser {
-	return &memoryReleaser{delay: releaseMemoryDelay, release: releaseMemory}
+	return newMemoryReleaserWith(clock.RealClock{}, releaseMemoryDelay, releaseMemory)
 }
 
-// schedule returns memory to the operating system once delay has passed
-// without another call. A nil memoryReleaser does nothing.
+func newMemoryReleaserWith(c clock.WithDelayedExecution, delay time.Duration, release func()) *memoryReleaser {
+	timer := c.AfterFunc(delay, release)
+	timer.Stop()
+	return &memoryReleaser{delay: delay, timer: timer}
+}
+
+// schedule releases memory once delay has passed without another call.
 func (r *memoryReleaser) schedule() {
-	if r == nil {
-		return
-	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.timer == nil {
-		r.timer = time.AfterFunc(r.delay, r.release)
-		return
-	}
 	r.timer.Reset(r.delay)
 }
 
 func releaseMemory() {
 	start := time.Now()
 	debug.FreeOSMemory()
-	klog.V(2).InfoS("Returned free memory to the operating system after listing resources", "duration", time.Since(start))
+	klog.V(2).InfoS("Returned free memory to the operating system after the initial sync", "duration", time.Since(start))
 }

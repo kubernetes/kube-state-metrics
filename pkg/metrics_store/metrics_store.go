@@ -65,8 +65,7 @@ type MetricsStore struct {
 	// onObjectDropped is called for every add or update of an object that is
 	// not stored because objectLimit was reached.
 	onObjectDropped func()
-	// onReplace is called after each Replace, that is after each full list of
-	// the resource.
+	// onReplace is called after each successful Replace.
 	onReplace func()
 }
 
@@ -85,9 +84,10 @@ func WithObjectLimit(limit int64, onDropped func()) Option {
 	}
 }
 
-// WithReplaceHook calls f after each Replace. The reflector calls Replace once
-// it has listed every object of the resource: on the initial sync and on every
-// relist.
+// WithReplaceHook calls f after each successful Replace. The reflector calls
+// Replace once it has listed every object of the resource: on the initial sync
+// and on every relist. f runs on the reflector goroutine and must return
+// quickly.
 func WithReplaceHook(f func()) Option {
 	return func(s *MetricsStore) {
 		s.onReplace = f

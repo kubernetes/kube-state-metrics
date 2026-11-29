@@ -166,11 +166,23 @@ jobs:
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version-file: '.go-version'
+        cache: false # see the caching note above `jobs`
       id: go
+
+    - name: Restore Go caches
+      id: gocache
+      uses: ./.github/actions/go-cache-restore
+      with:
+        name: stable-metrics
 
     - name: Verify stable metrics golden list
       run: |
         make verify-stable-metrics
+
+    - name: Save Go build output
+      uses: ./.github/actions/go-cache-save
+      with:
+        key: ${{ steps.gocache.outputs.save-key }}
 
   ci-unit-tests:
     name: ci-unit-tests

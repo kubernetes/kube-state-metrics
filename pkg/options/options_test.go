@@ -313,6 +313,7 @@ func TestValidateOTLP(t *testing.T) {
 			OTLPProtocol:     "grpc",
 			OTLPInterval:     60 * time.Second,
 			OTLPCompression:  "gzip",
+			OTLPMode:         "prometheus",
 		}
 	}
 
@@ -352,6 +353,12 @@ func TestValidateOTLP(t *testing.T) {
 		},
 		{name: "gzip compression", mutate: func(o *Options) { o.OTLPCompression = "gzip" }},
 		{name: "no compression", mutate: func(o *Options) { o.OTLPCompression = "none" }},
+		{name: "semconv mode", mutate: func(o *Options) { o.OTLPMode = "semconv" }},
+		{
+			name:    "unknown mode",
+			mutate:  func(o *Options) { o.OTLPMode = "native" },
+			wantErr: "must be either 'prometheus' or 'semconv'",
+		},
 		{
 			name:    "empty compression",
 			mutate:  func(o *Options) { o.OTLPCompression = "" },

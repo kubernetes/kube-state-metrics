@@ -90,6 +90,7 @@ type Options struct {
 	OTLPProtocol     string        `yaml:"otlp_protocol"`
 	OTLPInsecure     bool          `yaml:"otlp_insecure"`
 	OTLPInterval     time.Duration `yaml:"otlp_interval"`
+	OTLPMode         string        `yaml:"otlp_mode"`
 	OTLPURLPath      string        `yaml:"otlp_url_path"`
 	OTLPCompression  string        `yaml:"otlp_compression"`
 
@@ -249,6 +250,7 @@ func (o *Options) AddFlags(cmd *cobra.Command) {
 	o.cmd.Flags().DurationVar(&o.OTLPInterval, "otlp-interval", 60*time.Second, "The interval for OTLP export. (experimental)")
 	o.cmd.Flags().StringVar(&o.OTLPURLPath, "otlp-url-path", "", "The URL path for OTLP HTTP export. (experimental)")
 	o.cmd.Flags().StringVar(&o.OTLPCompression, "otlp-compression", "gzip", "Compression to use for OTLP export (gzip or none). (experimental)")
+	o.cmd.Flags().StringVar(&o.OTLPMode, "otlp-mode", "prometheus", "Shape of the OTLP export: prometheus exports the metrics as /metrics serves them, semconv follows the OpenTelemetry semantic conventions for Kubernetes, with a resource per object. (experimental)")
 }
 
 // Parse parses the flag definitions from the argument list.
@@ -321,6 +323,10 @@ func (o *Options) ValidateOTLP() error {
 	// time.NewTicker panics on a non-positive interval.
 	if o.OTLPInterval <= 0 {
 		return fmt.Errorf("value for --otlp-interval=%s must be greater than 0", o.OTLPInterval)
+	}
+	// An empty mode, e.g. from Options built in code, is the default.
+	if o.OTLPMode != "" && o.OTLPMode != "prometheus" && o.OTLPMode != "semconv" {
+		return fmt.Errorf("value for --otlp-mode=%q must be either 'prometheus' or 'semconv'", o.OTLPMode)
 	}
 	if o.OTLPCompression != "gzip" && o.OTLPCompression != "none" {
 		return fmt.Errorf("value for --otlp-compression=%q must be either 'gzip' or 'none'", o.OTLPCompression)

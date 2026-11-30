@@ -76,6 +76,7 @@ Flags:
       --otlp-endpoint string                                 The endpoint for OTLP export. (experimental)
       --otlp-insecure                                        Enable insecure OTLP connection. (experimental)
       --otlp-interval duration                               The interval for OTLP export. (experimental) (default 1m0s)
+      --otlp-mode string                                     Shape of the OTLP export: prometheus exports the metrics as /metrics serves them, semconv follows the OpenTelemetry semantic conventions for Kubernetes, with a resource per object. (experimental) (default "prometheus")
       --otlp-protocol string                                 The protocol for OTLP export (grpc or http). (experimental) (default "grpc")
       --otlp-url-path string                                 The URL path for OTLP HTTP export. (experimental)
       --pod string                                           Name of the pod that contains the kube-state-metrics container. When set, it is expected that --pod and --pod-namespace are both set. Most likely this should be passed via the downward API. This is used for auto-detecting sharding. If set, this has preference over statically configured sharding.

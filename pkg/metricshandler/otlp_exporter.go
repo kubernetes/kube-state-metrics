@@ -63,6 +63,10 @@ var otlpScope = &commonpb.InstrumentationScope{
 	Version: version.Version,
 }
 
+// otlpSchemaURL is the version of the semantic conventions the semconv mode
+// follows.
+const otlpSchemaURL = "https://opentelemetry.io/schemas/1.45.0"
+
 // RunOTLPExport runs the OTLP exporter loop. reg is kube-state-metrics' own
 // telemetry registry. It is exported along with the stores, because a push-only
 // deployment never scrapes the telemetry port and so has no other view of
@@ -79,7 +83,7 @@ func (m *MetricsHandler) RunOTLPExport(ctx context.Context, reg *prometheus.Regi
 		return err
 	}
 
-	klog.InfoS("Starting OTLP exporter", "endpoint", m.opts.OTLPEndpoint, "protocol", m.opts.OTLPProtocol, "interval", m.opts.OTLPInterval)
+	klog.InfoS("Starting OTLP exporter", "endpoint", m.opts.OTLPEndpoint, "protocol", m.opts.OTLPProtocol, "interval", m.opts.OTLPInterval, "mode", m.opts.OTLPMode)
 
 	// Building the client does not contact the collector, so an error is a
 	// misconfiguration that retrying would not fix.
@@ -93,6 +97,7 @@ func (m *MetricsHandler) RunOTLPExport(ctx context.Context, reg *prometheus.Regi
 	var registerer prometheus.Registerer
 	e := otlpExport{
 		client:   client,
+		mode:     m.opts.OTLPMode,
 		resource: otlpResourceAttributes(otlpResource(m.opts)),
 		maxBytes: otlpMaxRequestBytes,
 	}

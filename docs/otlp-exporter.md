@@ -18,6 +18,7 @@ The OTLP exporter is disabled by default. You can enable and configure it using 
 | `--otlp-interval` | The interval at which metrics are exported. Must be greater than 0. | `1m0s` |
 | `--otlp-url-path` | Override the URL path of the OTLP HTTP receiver. Ignored for `grpc`. | `""` |
 | `--otlp-compression` | Compression for the export payload: `gzip` or `none`. | `gzip` |
+| `--otlp-mode` | Shape of the export: `prometheus` exports the metrics as `/metrics` serves them, `semconv` follows the OpenTelemetry semantic conventions for Kubernetes. See [Modes](#modes). | `prometheus` |
 
 ### Environment variables
 
@@ -61,6 +62,29 @@ kube-state-metrics \
 
 A full URL such as `https://otel-collector.example.com:4318/v1/metrics` is
 rejected at startup, for both protocols.
+
+## Modes
+
+`--otlp-mode=prometheus`, the default, exports every metric as `/metrics`
+serves it, on one resource that describes kube-state-metrics, with every label
+an attribute. The rest of this page describes this mode.
+
+`--otlp-mode=semconv` exports the objects of the kinds the
+[OpenTelemetry semantic conventions for Kubernetes](https://opentelemetry.io/docs/specs/semconv/system/k8s-metrics/)
+cover with a resource each, identified by attributes such as `k8s.pod.name`,
+`k8s.pod.uid` and `k8s.namespace.name`, and the containers of pods with a
+resource each, with `k8s.container.name`. Families the conventions have a
+metric for are exported under its name, instrument and unit, e.g.
+`kube_pod_container_resource_requests{resource="cpu"}` as
+`k8s.container.cpu.request.desired`; labels and annotations become resource
+attributes such as `k8s.pod.label.<key>`. Every other family keeps its name and
+moves to its object's resource, without the labels the resource carries. Kinds
+the conventions do not cover, and custom resources, are exported as in the
+`prometheus` mode. The conventions are at stability "development", so this
+mode follows a fixed version of them, 1.45.0, which its resources declare as
+their schema URL. The mapping and its limits, e.g. label keys stay in their
+Prometheus form (`k8s.pod.label.app_kubernetes_io_name`), are in
+[the design document](design/otlp-semantic-conventions.md).
 
 ## Metric conversion
 

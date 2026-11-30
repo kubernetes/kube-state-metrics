@@ -1,7 +1,7 @@
 # OTLP export following the OpenTelemetry semantic conventions
 
 > [!NOTE]
-> Status: draft for review. Targets OpenTelemetry semantic conventions
+> Status: implemented as `--otlp-mode=semconv`. Targets OpenTelemetry semantic conventions
 > [v1.45.0](https://github.com/open-telemetry/semantic-conventions/tree/v1.45.0/model/k8s).
 > Every cluster-state metric there is still at stability "development".
 
@@ -34,7 +34,6 @@ Attributes:
 | Node | `k8s.node.name`, `k8s.node.uid` |
 | Namespace | `k8s.namespace.name` |
 | Deployment, ReplicaSet, ReplicationController, StatefulSet, DaemonSet, Job, CronJob, HPA, ResourceQuota, PersistentVolumeClaim, PersistentVolume, Service | `k8s.<kind>.name`, `k8s.<kind>.uid` |
-| Custom resources (custom-resource-state) | `k8s.namespace.name` when namespaced; the family's own labels otherwise |
 
 Resource attributes are taken from the labels of the object's rendered lines
 (`namespace`, `pod`, `uid`, `container`, `node`, …), which every family carries,
@@ -42,7 +41,13 @@ and are removed from the data points' attributes. Container-level lines (those
 with a `container` label) go to a resource for that container.
 
 The `service.*` attributes of the Prometheus mode stay on every resource, so
-each shard remains identifiable.
+each shard remains identifiable, and so do `k8s.cluster.name` and
+`k8s.cluster.uid` from `OTEL_RESOURCE_ATTRIBUTES`. Its other `k8s.*`
+attributes, which describe the pod kube-state-metrics runs in, are left off:
+each resource describes its object.
+
+Kinds the conventions do not cover, and custom resources, are exported as in
+the Prometheus mode, on the kube-state-metrics resource.
 
 ### Labels and annotations
 
@@ -58,7 +63,7 @@ service). They are only present for labels and annotations the existing
 
 `kube_<kind>_info` families become resource attributes where the conventions
 name one (`kube_pod_info{node}` → `k8s.node.name`, `kube_pod_info{pod_ip}` →
-`k8s.pod.ip`); their other labels pass through as a `kube_<kind>_info` data
+`k8s.pod.ip`), and are removed from its data point; their other labels pass through as a `kube_<kind>_info` data
 point on the resource.
 
 ## Metric mapping
@@ -125,7 +130,7 @@ field) have no kube-state-metrics family and are not exported.
 | `kube_daemonset_status_number_misscheduled` | `k8s.daemonset.node.misscheduled` | UDC, `{node}` |
 | `kube_daemonset_status_number_ready` | `k8s.daemonset.node.ready` | UDC, `{node}` |
 | `kube_job_status_active` | `k8s.job.pod.active` | UDC, `{pod}` |
-| `kube_job_status_failed` (summed over `reason`) | `k8s.job.pod.failed` | UDC, `{pod}` |
+| `kube_job_status_failed` without a `reason` | `k8s.job.pod.failed` | UDC, `{pod}` |
 | `kube_job_status_succeeded` | `k8s.job.pod.successful` | UDC, `{pod}` |
 | `kube_job_spec_completions` | `k8s.job.pod.desired_successful` | UDC, `{pod}` |
 | `kube_job_spec_parallelism` | `k8s.job.pod.max_parallel` | UDC, `{pod}` |
@@ -141,8 +146,7 @@ field) have no kube-state-metrics family and are not exported.
 | `kube_horizontalpodautoscaler_spec_min_replicas` | `k8s.hpa.pod.min` | UDC, `{pod}` | |
 | `kube_horizontalpodautoscaler_spec_target_metric{metric_name="cpu", metric_target_type="utilization"}` | `k8s.hpa.metric.target.cpu.average_utilization` | Gauge, `1` | percent, as the conventions define it; `k8s.hpa.metric.type` = `ContainerResource` with `k8s.container.name` when the `container` label is set, else `Resource` |
 | `…{metric_name="cpu", metric_target_type="average"}` | `k8s.hpa.metric.target.cpu.average_value` | Gauge, `{cpu}` | as above |
-| `…{metric_name="cpu", metric_target_type="value"}` | `k8s.hpa.metric.target.cpu.value` | Gauge, `{cpu}` | as above |
-| other target metrics | passed through | | |
+| other target metrics | passed through | | kube-state-metrics does not tell a Resource metric named cpu from a custom one; only Resource and ContainerResource metrics take a utilization target, and none takes a value one, so `metric_target_type="value"` is passed through rather than mapped to `k8s.hpa.metric.target.cpu.value` |
 
 ### ResourceQuota
 
@@ -160,7 +164,8 @@ field) have no kube-state-metrics family and are not exported.
 | `requests.storage`, `<class>.storageclass.storage.k8s.io/requests.storage` | `k8s.resourcequota.storage.request.{hard,used}` | `By` | `k8s.storageclass.name` = class, when given |
 | `persistentvolumeclaims`, `<class>.storageclass.storage.k8s.io/persistentvolumeclaims` | `k8s.resourcequota.persistentvolumeclaim_count.{hard,used}` | `{persistentvolumeclaim}` | `k8s.storageclass.name` = class, when given |
 | `hugepages-<size>`, `requests.hugepages-<size>` | `k8s.resourcequota.hugepage_count.request.{hard,used}` | `{hugepage}` | `k8s.hugepage.size` = size |
-| `pods`, `services`, `count/<resource>`, other object counts | `k8s.resourcequota.object_count.{hard,used}` | `{object}` | `k8s.resourcequota.resource_name` = resource |
+| `count/<resource>` and the object counts `pods`, `services`, `services.loadbalancers`, `services.nodeports`, `configmaps`, `secrets`, `replicationcontrollers`, `resourcequotas` | `k8s.resourcequota.object_count.{hard,used}` | `{object}` | `k8s.resourcequota.resource_name` = resource |
+| other resources, e.g. extended resources | passed through | | |
 
 All are UDCs.
 
@@ -177,25 +182,33 @@ All are UDCs.
 
 | kube-state-metrics family | OTel metric | Instrument, unit | Attributes / conversion |
 |---|---|---|---|
-| `kube_service_status_load_balancer_ingress` | `k8s.service.load_balancer.ingress.count` | Gauge, `{ingress}` | the number of the service's ingress series |
+| `kube_service_status_load_balancer_ingress` | `k8s.service.load_balancer.ingress.count` | Gauge, `{ingress}` | the number of the service's ingress series; 0 for a service of type LoadBalancer (per `kube_service_spec_type`) without any |
 
 ## Passed-through families
 
 Every family not mapped above keeps its Prometheus name, help and type (as in
 the Prometheus mode), and moves to its object's resource: the labels that
 became resource attributes are dropped from its data points. This covers most
-families, including all timestamps (`kube_pod_created`, …), the remaining
-`kube_*_info` labels, and every custom-resource-state family.
+families, including all timestamps (`kube_pod_created`, …) and the remaining
+`kube_*_info` labels.
+
+A zero-valued data point the conventions want reported, e.g. the container
+status reasons other than the current one, is only added when the family it
+comes from is exported, so a family left out with `--metric-denylist` does not
+turn into a misleading 0.
 
 ## Not exported in this mode
 
 Conventions metrics without a kube-state-metrics source:
 `k8s.replicaset.pod.available`, `k8s.persistentvolumeclaim.storage.capacity`,
 `k8s.node.pid.limit`, `k8s.service.endpoint.count` (needs endpoint slices
-aggregated per service), the container `.current` and pod-level
+aggregated per service), `k8s.job.pod.failed` while a known failure reason
+applies (`kube_job_status_failed` then reports which reason applies instead of
+the count), the container `.current` and pod-level
 request/limit metrics, and the `.utilization` ones, which need usage data
 kube-state-metrics does not have. Adding families for the first two to
-kube-state-metrics would be a separate change, as it changes `/metrics`.
+kube-state-metrics, and the failed count under a known reason, would be a
+separate change, as it changes `/metrics`.
 
 ## Decisions
 
@@ -223,4 +236,11 @@ The OpenTelemetry Go SDK exporters send one resource per request
 (`metric.Exporter.Export` takes a single `metricdata.ResourceMetrics`). With
 one resource per object, that would be one request per object and interval.
 This mode therefore needs requests that carry many resources, which the SDK
-exporters cannot build.
+exporters cannot build. kube-state-metrics builds the OTLP protobuf requests
+itself and sends them over its own OTLP/HTTP and OTLP/gRPC clients, in both
+modes. Building them directly also avoids the SDK's intermediate data model:
+in a benchmark of 100,000 series, it cut the allocations of a Prometheus-mode
+export by 95% and its time by 30%. A semconv-mode export of the same
+benchmark makes about 56,000 allocations and sends 46% fewer bytes than the
+Prometheus mode, as the identifying labels move from every data point to the
+resources.

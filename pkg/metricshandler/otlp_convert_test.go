@@ -24,6 +24,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -48,16 +49,23 @@ import (
 // recordingClient records every request it is handed, simplified. The batcher
 // drops a request's messages once Export returns, so they are copied.
 // fail, if set, returns the error for the nth request, counting from 1.
+// schemas holds the schema URL of each resource, and duplicates the resource
+// attribute keys that occurred more than once on a resource.
 type recordingClient struct {
-	mu       sync.Mutex
-	requests [][]recordedMetric
-	fail     func(n int) error
+	mu         sync.Mutex
+	requests   [][]recordedMetric
+	resources  [][]map[string]string
+	schemas    [][]string
+	duplicates []string
+	fail       func(n int) error
 }
 
 type recordedMetric struct {
-	name, description string
-	cumulative        bool
-	points            []recordedPoint
+	name, description, unit string
+	cumulative, monotonic   bool
+	// resource is the index of the metric's resource in the request.
+	resource int
+	points   []recordedPoint
 }
 
 type recordedPoint struct {
@@ -70,13 +78,25 @@ func (c *recordingClient) Export(_ context.Context, req *collectormetrics.Export
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	var request []recordedMetric
-	for _, rm := range req.GetResourceMetrics() {
+	var resources []map[string]string
+	var schemas []string
+	for i, rm := range req.GetResourceMetrics() {
+		attrs := rm.GetResource().GetAttributes()
+		resources = append(resources, attrMap(attrs))
+		if len(resources[i]) != len(attrs) {
+			for j, kv := range attrs {
+				if slices.ContainsFunc(attrs[:j], func(o *commonpb.KeyValue) bool { return o.GetKey() == kv.GetKey() }) {
+					c.duplicates = append(c.duplicates, kv.GetKey())
+				}
+			}
+		}
+		schemas = append(schemas, rm.GetSchemaUrl())
 		for _, sm := range rm.GetScopeMetrics() {
 			for _, m := range sm.GetMetrics() {
-				r := recordedMetric{name: m.GetName(), description: m.GetDescription()}
+				r := recordedMetric{name: m.GetName(), description: m.GetDescription(), unit: m.GetUnit(), resource: i}
 				points := m.GetGauge().GetDataPoints()
 				if sum := m.GetSum(); sum != nil {
-					r.cumulative = true
+					r.cumulative, r.monotonic = true, sum.GetIsMonotonic()
 					points = sum.GetDataPoints()
 				}
 				for _, dp := range points {
@@ -87,6 +107,8 @@ func (c *recordingClient) Export(_ context.Context, req *collectormetrics.Export
 		}
 	}
 	c.requests = append(c.requests, request)
+	c.resources = append(c.resources, resources)
+	c.schemas = append(c.schemas, schemas)
 	if c.fail != nil {
 		return c.fail(len(c.requests))
 	}
@@ -424,25 +446,33 @@ func TestParseLineRejectsMalformedLines(t *testing.T) {
 }
 
 func BenchmarkExportOTLP(b *testing.B) {
-	h := newOTLPTestHandler(b, newBenchStore(b, 1000, 40))
+	for _, mode := range []string{otlpModePrometheus, otlpModeSemconv} {
+		b.Run(mode, func(b *testing.B) {
+			// The bench objects carry the labels of pods and their
+			// containers, so the semconv mode gives each a resource.
+			stub := &stubStoreBuilder{buildWriters: metricsstore.MetricsWriterList{metricsstore.NewMetricsWriter("pods", newBenchStore(b, 1000, 40))}}
+			h := New(&options.Options{}, fake.NewSimpleClientset(), stub, false)
+			h.ConfigureSharding(context.Background(), 0, 1)
 
-	var requests, maxBody, total int64
-	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		n, _ := io.Copy(io.Discard, r.Body)
-		requests++
-		total += n
-		maxBody = max(maxBody, n)
-	}))
-	defer srv.Close()
+			var requests, maxBody, total int64
+			srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				n, _ := io.Copy(io.Discard, r.Body)
+				requests++
+				total += n
+				maxBody = max(maxBody, n)
+			}))
+			defer srv.Close()
 
-	e := otlpExport{client: newTestHTTPClient(b, srv.URL), maxBytes: otlpMaxRequestBytes}
-	b.ReportAllocs()
-	for b.Loop() {
-		if err := h.exportOTLP(context.Background(), e, time.Now()); err != nil {
-			b.Fatal(err)
-		}
+			e := otlpExport{client: newTestHTTPClient(b, srv.URL), mode: mode, maxBytes: otlpMaxRequestBytes}
+			b.ReportAllocs()
+			for b.Loop() {
+				if err := h.exportOTLP(context.Background(), e, time.Now()); err != nil {
+					b.Fatal(err)
+				}
+			}
+			b.ReportMetric(float64(requests)/float64(b.N), "req/op")
+			b.ReportMetric(float64(maxBody), "max-req-bytes")
+			b.ReportMetric(float64(total)/float64(b.N), "wire-bytes/op")
+		})
 	}
-	b.ReportMetric(float64(requests)/float64(b.N), "req/op")
-	b.ReportMetric(float64(maxBody), "max-req-bytes")
-	b.ReportMetric(float64(total)/float64(b.N), "wire-bytes/op")
 }

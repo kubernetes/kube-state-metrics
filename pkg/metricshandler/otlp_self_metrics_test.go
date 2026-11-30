@@ -21,18 +21,18 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
-	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	metricpb "go.opentelemetry.io/proto/otlp/metrics/v1"
 )
 
-func findMetric(t *testing.T, ms []metricdata.Metrics, name string) metricdata.Metrics {
+func findMetric(t *testing.T, ms []*metricpb.Metric, name string) *metricpb.Metric {
 	t.Helper()
 	for _, m := range ms {
-		if m.Name == name {
+		if m.GetName() == name {
 			return m
 		}
 	}
 	t.Fatalf("metric %q not found in %d exported metrics", name, len(ms))
-	return metricdata.Metrics{}
+	return nil
 }
 
 func TestSelfMetricsConversion(t *testing.T) {
@@ -58,8 +58,7 @@ func TestSelfMetricsConversion(t *testing.T) {
 
 	reg.MustRegister(counter, gauge, hist, summary)
 
-	now := time.Unix(1700000000, 0)
-	got := selfMetrics(reg, now)
+	got := selfMetrics(reg, uint64(time.Unix(1700000000, 0).UnixNano()))
 
 	if len(got) != 3 {
 		names := []string{}
@@ -70,56 +69,55 @@ func TestSelfMetricsConversion(t *testing.T) {
 	}
 
 	c := findMetric(t, got, "kube_state_metrics_list_total")
-	sum, ok := c.Data.(metricdata.Sum[float64])
-	if !ok {
-		t.Fatalf("counter became %T, want a Sum", c.Data)
+	sum := c.GetSum()
+	if sum == nil {
+		t.Fatalf("counter became %T, want a Sum", c.GetData())
 	}
-	if !sum.IsMonotonic || sum.Temporality != metricdata.CumulativeTemporality {
+	if !sum.GetIsMonotonic() || sum.GetAggregationTemporality() != metricpb.AggregationTemporality_AGGREGATION_TEMPORALITY_CUMULATIVE {
 		t.Errorf("counter should be a monotonic cumulative Sum, got monotonic=%v temporality=%v",
-			sum.IsMonotonic, sum.Temporality)
+			sum.GetIsMonotonic(), sum.GetAggregationTemporality())
 	}
-	if len(sum.DataPoints) != 1 || sum.DataPoints[0].Value != 3 {
-		t.Errorf("unexpected counter data points: %+v", sum.DataPoints)
+	if len(sum.GetDataPoints()) != 1 || sum.GetDataPoints()[0].GetAsDouble() != 3 {
+		t.Errorf("unexpected counter data points: %+v", sum.GetDataPoints())
 	}
 	// client_golang records when a counter was created, the point it counts
 	// from.
-	if sum.DataPoints[0].StartTime.IsZero() {
+	if sum.GetDataPoints()[0].GetStartTimeUnixNano() == 0 {
 		t.Error("counter data point has no StartTime")
 	}
-	if !findMetric(t, got, "kube_state_metrics_list_objects").Data.(metricdata.Gauge[float64]).DataPoints[0].StartTime.IsZero() {
-		t.Error("gauge data point has a StartTime")
-	}
-	if c.Description != "Number of list calls." {
-		t.Errorf("help text not carried through: %q", c.Description)
+	if c.GetDescription() != "Number of list calls." {
+		t.Errorf("help text not carried through: %q", c.GetDescription())
 	}
 
 	g := findMetric(t, got, "kube_state_metrics_list_objects")
-	if _, ok := g.Data.(metricdata.Gauge[float64]); !ok {
-		t.Errorf("gauge became %T, want a Gauge", g.Data)
+	if g.GetGauge() == nil {
+		t.Fatalf("gauge became %T, want a Gauge", g.GetData())
+	}
+	if g.GetGauge().GetDataPoints()[0].GetStartTimeUnixNano() != 0 {
+		t.Error("gauge data point has a StartTime")
 	}
 
 	h := findMetric(t, got, "http_request_duration_seconds")
-	hd, ok := h.Data.(metricdata.Histogram[float64])
-	if !ok {
-		t.Fatalf("histogram became %T, want a Histogram", h.Data)
+	if h.GetHistogram() == nil {
+		t.Fatalf("histogram became %T, want a Histogram", h.GetData())
 	}
-	dp := hd.DataPoints[0]
+	dp := h.GetHistogram().GetDataPoints()[0]
 	// Prometheus reports cumulative buckets; OTLP wants per-bucket counts, and
 	// one more count than bounds for the overflow.
-	if len(dp.BucketCounts) != len(dp.Bounds)+1 {
-		t.Errorf("bounds=%v bucketCounts=%v: expected one more count than bounds", dp.Bounds, dp.BucketCounts)
+	if len(dp.BucketCounts) != len(dp.ExplicitBounds)+1 {
+		t.Errorf("bounds=%v bucketCounts=%v: expected one more count than bounds", dp.ExplicitBounds, dp.BucketCounts)
 	}
 	if want := []uint64{1, 1, 1}; len(dp.BucketCounts) != 3 ||
 		dp.BucketCounts[0] != want[0] || dp.BucketCounts[1] != want[1] || dp.BucketCounts[2] != want[2] {
 		t.Errorf("bucketCounts = %v, want %v (de-cumulated)", dp.BucketCounts, want)
 	}
-	if dp.Count != 3 || dp.Sum != 5.55 {
-		t.Errorf("count=%d sum=%v, want 3 and 5.55", dp.Count, dp.Sum)
+	if dp.GetCount() != 3 || dp.GetSum() != 5.55 {
+		t.Errorf("count=%d sum=%v, want 3 and 5.55", dp.GetCount(), dp.GetSum())
 	}
 }
 
 func TestSelfMetricsNilGatherer(t *testing.T) {
-	if got := selfMetrics(nil, time.Now()); got != nil {
+	if got := selfMetrics(nil, uint64(time.Now().UnixNano())); got != nil {
 		t.Errorf("expected no metrics without a gatherer, got %d", len(got))
 	}
 }

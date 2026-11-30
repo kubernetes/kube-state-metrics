@@ -18,18 +18,18 @@ package metricshandler
 
 import (
 	"math"
-	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
+	metricpb "go.opentelemetry.io/proto/otlp/metrics/v1"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	"k8s.io/klog/v2"
 )
 
-// selfMetrics converts the self-telemetry registry into OTLP metrics.
-func selfMetrics(gatherer prometheus.Gatherer, now time.Time) []metricdata.Metrics {
+// selfMetrics converts the self-telemetry registry into OTLP metrics, with now
+// in nanoseconds since the epoch.
+func selfMetrics(gatherer prometheus.Gatherer, now uint64) []*metricpb.Metric {
 	if gatherer == nil {
 		return nil
 	}
@@ -41,13 +41,11 @@ func selfMetrics(gatherer prometheus.Gatherer, now time.Time) []metricdata.Metri
 		klog.ErrorS(err, "Failed to gather kube-state-metrics' own metrics for OTLP export")
 	}
 
-	out := make([]metricdata.Metrics, 0, len(families))
+	out := make([]*metricpb.Metric, 0, len(families))
 	for _, mf := range families {
-		md, ok := convertPrometheusFamily(mf, now)
-		if !ok {
-			continue
+		if m, ok := convertPrometheusFamily(mf, now); ok {
+			out = append(out, m)
 		}
-		out = append(out, md)
 	}
 	return out
 }
@@ -55,39 +53,36 @@ func selfMetrics(gatherer prometheus.Gatherer, now time.Time) []metricdata.Metri
 // convertPrometheusFamily converts one family. Counters and histograms report
 // the time client_golang created them as their start time; the ones that do
 // not carry it, such as those of the process collector, report none.
-func convertPrometheusFamily(mf *dto.MetricFamily, now time.Time) (metricdata.Metrics, bool) {
-	md := metricdata.Metrics{
-		Name:        mf.GetName(),
-		Description: mf.GetHelp(),
-	}
+func convertPrometheusFamily(mf *dto.MetricFamily, now uint64) (*metricpb.Metric, bool) {
+	m := &metricpb.Metric{Name: mf.GetName(), Description: mf.GetHelp()}
 
 	switch mf.GetType() {
 	case dto.MetricType_GAUGE, dto.MetricType_UNTYPED:
-		md.Data = metricdata.Gauge[float64]{DataPoints: numberPoints(mf, now, func(m *dto.Metric) float64 {
-			if m.GetGauge() != nil {
-				return m.GetGauge().GetValue()
+		m.Data = &metricpb.Metric_Gauge{Gauge: &metricpb.Gauge{DataPoints: numberPoints(mf, now, func(pm *dto.Metric) (float64, *timestamppb.Timestamp) {
+			if pm.GetGauge() != nil {
+				return pm.GetGauge().GetValue(), nil
 			}
-			return m.GetUntyped().GetValue()
-		})}
+			return pm.GetUntyped().GetValue(), nil
+		})}}
 
 	case dto.MetricType_COUNTER:
-		md.Data = metricdata.Sum[float64]{
-			DataPoints: numberPoints(mf, now, func(m *dto.Metric) float64 {
-				return m.GetCounter().GetValue()
+		m.Data = &metricpb.Metric_Sum{Sum: &metricpb.Sum{
+			DataPoints: numberPoints(mf, now, func(pm *dto.Metric) (float64, *timestamppb.Timestamp) {
+				return pm.GetCounter().GetValue(), pm.GetCounter().GetCreatedTimestamp()
 			}),
-			IsMonotonic: true,
-			Temporality: metricdata.CumulativeTemporality,
-		}
+			IsMonotonic:            true,
+			AggregationTemporality: metricpb.AggregationTemporality_AGGREGATION_TEMPORALITY_CUMULATIVE,
+		}}
 
 	case dto.MetricType_HISTOGRAM:
-		points := make([]metricdata.HistogramDataPoint[float64], 0, len(mf.GetMetric()))
-		for _, m := range mf.GetMetric() {
-			points = append(points, histogramPoint(m, now))
+		points := make([]*metricpb.HistogramDataPoint, 0, len(mf.GetMetric()))
+		for _, pm := range mf.GetMetric() {
+			points = append(points, histogramPoint(pm, now))
 		}
-		md.Data = metricdata.Histogram[float64]{
-			DataPoints:  points,
-			Temporality: metricdata.CumulativeTemporality,
-		}
+		m.Data = &metricpb.Metric_Histogram{Histogram: &metricpb.Histogram{
+			DataPoints:             points,
+			AggregationTemporality: metricpb.AggregationTemporality_AGGREGATION_TEMPORALITY_CUMULATIVE,
+		}}
 
 	default:
 		// Summaries carry quantiles rather than buckets and have no faithful
@@ -95,20 +90,22 @@ func convertPrometheusFamily(mf *dto.MetricFamily, now time.Time) (metricdata.Me
 		// backwards compatibility and is not meant for new data.
 		klog.V(4).InfoS("Skipping a self metric with a type that does not map to OTLP",
 			"metric", mf.GetName(), "type", mf.GetType().String())
-		return metricdata.Metrics{}, false
+		return nil, false
 	}
-
-	return md, true
+	return m, true
 }
 
-func numberPoints(mf *dto.MetricFamily, now time.Time, value func(*dto.Metric) float64) []metricdata.DataPoint[float64] {
-	points := make([]metricdata.DataPoint[float64], 0, len(mf.GetMetric()))
-	for _, m := range mf.GetMetric() {
-		points = append(points, metricdata.DataPoint[float64]{
-			Attributes: labelsToAttributes(m.GetLabel()),
-			Value:      value(m),
-			StartTime:  createdTime(m.GetCounter().GetCreatedTimestamp()),
-			Time:       now,
+// numberPoints converts the metrics of a family, with value returning each
+// one's value and created timestamp, if any.
+func numberPoints(mf *dto.MetricFamily, now uint64, value func(*dto.Metric) (float64, *timestamppb.Timestamp)) []*metricpb.NumberDataPoint {
+	points := make([]*metricpb.NumberDataPoint, 0, len(mf.GetMetric()))
+	for _, pm := range mf.GetMetric() {
+		v, created := value(pm)
+		points = append(points, &metricpb.NumberDataPoint{
+			Attributes:        labelsToAttributes(pm.GetLabel()),
+			StartTimeUnixNano: unixNano(created),
+			TimeUnixNano:      now,
+			Value:             &metricpb.NumberDataPoint_AsDouble{AsDouble: v},
 		})
 	}
 	return points
@@ -116,8 +113,8 @@ func numberPoints(mf *dto.MetricFamily, now time.Time, value func(*dto.Metric) f
 
 // histogramPoint converts Prometheus' cumulative buckets into OTLP's explicit
 // bounds plus per-bucket counts.
-func histogramPoint(m *dto.Metric, now time.Time) metricdata.HistogramDataPoint[float64] {
-	h := m.GetHistogram()
+func histogramPoint(pm *dto.Metric, now uint64) *metricpb.HistogramDataPoint {
+	h := pm.GetHistogram()
 
 	var (
 		bounds       []float64
@@ -139,30 +136,31 @@ func histogramPoint(m *dto.Metric, now time.Time) metricdata.HistogramDataPoint[
 		bucketCounts = append(bucketCounts, h.GetSampleCount()-previous)
 	}
 
-	return metricdata.HistogramDataPoint[float64]{
-		Attributes:   labelsToAttributes(m.GetLabel()),
-		StartTime:    createdTime(h.GetCreatedTimestamp()),
-		Time:         now,
-		Count:        h.GetSampleCount(),
-		Sum:          h.GetSampleSum(),
-		Bounds:       bounds,
-		BucketCounts: bucketCounts,
+	sum := h.GetSampleSum()
+	return &metricpb.HistogramDataPoint{
+		Attributes:        labelsToAttributes(pm.GetLabel()),
+		StartTimeUnixNano: unixNano(h.GetCreatedTimestamp()),
+		TimeUnixNano:      now,
+		Count:             h.GetSampleCount(),
+		Sum:               &sum,
+		ExplicitBounds:    bounds,
+		BucketCounts:      bucketCounts,
 	}
 }
 
-// createdTime returns the time a created timestamp holds, or the zero time
-// when there is none.
-func createdTime(ts *timestamppb.Timestamp) time.Time {
+// unixNano returns the nanoseconds since the epoch a timestamp holds, or 0,
+// which OTLP reads as unknown, when there is none.
+func unixNano(ts *timestamppb.Timestamp) uint64 {
 	if ts == nil {
-		return time.Time{}
+		return 0
 	}
-	return ts.AsTime()
+	return uint64(ts.AsTime().UnixNano()) // #nosec G115 -- times before 1970 do not occur.
 }
 
-func labelsToAttributes(pairs []*dto.LabelPair) attribute.Set {
-	kv := make([]attribute.KeyValue, 0, len(pairs))
+func labelsToAttributes(pairs []*dto.LabelPair) []*commonpb.KeyValue {
+	kvs := make([]*commonpb.KeyValue, 0, len(pairs))
 	for _, p := range pairs {
-		kv = append(kv, attribute.String(p.GetName(), p.GetValue()))
+		kvs = append(kvs, stringKV(p.GetName(), p.GetValue()))
 	}
-	return attribute.NewSet(kv...)
+	return kvs
 }

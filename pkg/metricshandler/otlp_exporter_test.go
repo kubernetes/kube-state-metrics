@@ -117,11 +117,8 @@ func TestRunOTLPExportFailsOnAnEndpointURL(t *testing.T) {
 }
 
 // The first export goes out once the stores have synced rather than an interval
-// in, a last one goes out on shutdown, and --otlp-compression=none wins over
-// OTEL_EXPORTER_OTLP_COMPRESSION.
+// in, and a last one goes out on shutdown.
 func TestRunOTLPExportExportsOnSyncAndOnShutdown(t *testing.T) {
-	t.Setenv("OTEL_EXPORTER_OTLP_COMPRESSION", "gzip")
-
 	var (
 		mu        sync.Mutex
 		requests  int

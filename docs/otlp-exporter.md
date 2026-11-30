@@ -17,7 +17,22 @@ The OTLP exporter is disabled by default. You can enable and configure it using 
 | `--otlp-insecure` | Allow insecure connections (no TLS) to the OTLP receiver. | `false` |
 | `--otlp-interval` | The interval at which metrics are exported. Must be greater than 0. | `1m0s` |
 | `--otlp-url-path` | Override the URL path of the OTLP HTTP receiver. Ignored for `grpc`. | `""` |
-| `--otlp-compression` | Compression for the export payload: `gzip` or `none`. Takes precedence over `OTEL_EXPORTER_OTLP_COMPRESSION`. | `gzip` |
+| `--otlp-compression` | Compression for the export payload: `gzip` or `none`. | `gzip` |
+
+### Environment variables
+
+These `OTEL_EXPORTER_OTLP_*` variables are supported, each also in its
+`OTEL_EXPORTER_OTLP_METRICS_*` form, which takes precedence:
+
+| Variable | Description |
+|---|---|
+| `OTEL_EXPORTER_OTLP_HEADERS` | Headers sent with every request, as `key1=value1,key2=value2` with URL-encoded values, e.g. for authentication. |
+| `OTEL_EXPORTER_OTLP_TIMEOUT` | Timeout of one attempt at a request, in milliseconds. Default `10000`. |
+| `OTEL_EXPORTER_OTLP_CERTIFICATE` | CA certificate, in PEM, to verify the collector's certificate with. Default: the system's. |
+| `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE`, `OTEL_EXPORTER_OTLP_CLIENT_KEY` | Client certificate and key, in PEM, for mutual TLS. |
+
+The endpoint, protocol, compression and TLS are set with the flags above; the
+variables for them are not read.
 
 ### Examples
 
@@ -89,11 +104,6 @@ OTLP export enabled, shutdown can take up to 6 seconds longer, so leave that
 much more room between `--shutdown-delay` and the pod's
 `terminationGracePeriodSeconds`.
 
-`--otlp-compression=none` takes precedence over `OTEL_EXPORTER_OTLP_COMPRESSION`.
-With `--otlp-protocol=grpc`, the OpenTelemetry SDK then logs an "invalid
-compression type" error once at startup; it is expected, and compression is
-off.
-
 Exported batches carry the resource attributes `service.name=kube-state-metrics`,
 `service.version` and `service.instance.id`. The instance id is taken from
 `--pod` when set (the downward API value used for autosharding) and otherwise
@@ -111,7 +121,8 @@ still alert on `kube_state_metrics_watch_total{result="error"}` and the
 config-reload metrics. They are sent first, in a request of their own, so they
 arrive even when later requests fail, and
 `kube_state_metrics_otlp_export_requests_total{result="error"}` counts the
-requests that failed. Counters and histograms report the time they were created
+requests that failed. A collector that accepts a request only in part, and
+says so, is logged. Counters and histograms report the time they were created
 as their start timestamp. Prometheus summaries among them are skipped: the OTLP
 Summary type exists only for backwards compatibility.
 

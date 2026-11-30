@@ -309,7 +309,7 @@ func (o *Options) ValidateOTLP() error {
 	}
 	// The exporters take a host and port. gRPC would accept an http(s) URL and
 	// fail only once it is used; it also takes unix: and dns: targets, which
-	// stay allowed. Building the HTTP exporter rejects any other path.
+	// stay allowed. Building the HTTP client rejects them and any path.
 	if strings.HasPrefix(o.OTLPEndpoint, "http://") || strings.HasPrefix(o.OTLPEndpoint, "https://") {
 		return fmt.Errorf("--otlp-endpoint must be a host and optional port, without a scheme or path, got %q; set the path with --otlp-url-path", o.OTLPEndpoint)
 	}

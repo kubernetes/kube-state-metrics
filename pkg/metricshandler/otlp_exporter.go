@@ -27,11 +27,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/prometheus/common/version"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc"
-	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
-	"go.opentelemetry.io/otel/sdk/instrumentation"
-	"go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/resource"
+	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/klog/v2"
 
@@ -43,8 +40,6 @@ import (
 var otlpSyncPollInterval = time.Second
 
 const (
-	// otlpExporterInitTimeout bounds construction of the exporter.
-	otlpExporterInitTimeout = 5 * time.Second
 	// otlpShutdownTimeout bounds the final export. The context handed to
 	// RunOTLPExport is already cancelled by then, so without a bound of its own
 	// an unreachable collector would stall process shutdown indefinitely.
@@ -61,7 +56,9 @@ const (
 	otlpMaxRequestBytes = 2 << 20
 )
 
-var pluginScope = instrumentation.Scope{
+// otlpScope names kube-state-metrics as the instrumentation that produced the
+// metrics.
+var otlpScope = &commonpb.InstrumentationScope{
 	Name:    "k8s.io/kube-state-metrics",
 	Version: version.Version,
 }
@@ -84,9 +81,9 @@ func (m *MetricsHandler) RunOTLPExport(ctx context.Context, reg *prometheus.Regi
 
 	klog.InfoS("Starting OTLP exporter", "endpoint", m.opts.OTLPEndpoint, "protocol", m.opts.OTLPProtocol, "interval", m.opts.OTLPInterval)
 
-	// Building the exporter does not contact the collector, so an error is a
+	// Building the client does not contact the collector, so an error is a
 	// misconfiguration that retrying would not fix.
-	exporter, err := newOTLPExporter(ctx, m.opts)
+	client, err := newOTLPClient(m.opts)
 	if err != nil {
 		return fmt.Errorf("failed to create the OTLP exporter: %w", err)
 	}
@@ -94,7 +91,11 @@ func (m *MetricsHandler) RunOTLPExport(ctx context.Context, reg *prometheus.Regi
 	// promauto registers nothing with a nil Registerer, and a nil *Registry
 	// in the interface would not be nil.
 	var registerer prometheus.Registerer
-	e := otlpExport{exporter: exporter, res: otlpResource(m.opts), maxBytes: otlpMaxRequestBytes}
+	e := otlpExport{
+		client:   client,
+		resource: otlpResourceAttributes(otlpResource(m.opts)),
+		maxBytes: otlpMaxRequestBytes,
+	}
 	if reg != nil {
 		registerer, e.self = reg, reg
 	}
@@ -160,7 +161,7 @@ func (m *MetricsHandler) stopOTLPExport(e otlpExport) {
 	// leave it none.
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if err := e.exporter.Shutdown(ctx); err != nil {
+	if err := e.client.Shutdown(ctx); err != nil {
 		klog.ErrorS(err, "Failed to shut the OTLP exporter down")
 	}
 }
@@ -241,62 +242,12 @@ func hasServiceName(res *resource.Resource) bool {
 	return ok && !strings.HasPrefix(name.AsString(), "unknown_service")
 }
 
-func newOTLPExporter(ctx context.Context, opts *options.Options) (metric.Exporter, error) {
-	ctxTimeout, cancel := context.WithTimeout(ctx, otlpExporterInitTimeout)
-	defer cancel()
-
-	if opts.OTLPProtocol == "http" {
-		httpOpts := []otlpmetrichttp.Option{
-			otlpmetrichttp.WithEndpoint(opts.OTLPEndpoint),
-			otlpmetrichttp.WithRetry(otlpmetrichttp.RetryConfig(otlpRetry)),
-		}
-		if opts.OTLPURLPath != "" {
-			httpOpts = append(httpOpts, otlpmetrichttp.WithURLPath(opts.OTLPURLPath))
-		}
-		if opts.OTLPInsecure {
-			httpOpts = append(httpOpts, otlpmetrichttp.WithInsecure())
-		}
-		// The flag is set either way, so it takes precedence over
-		// OTEL_EXPORTER_OTLP_COMPRESSION, for none as well as gzip.
-		compression := otlpmetrichttp.NoCompression
-		if opts.OTLPCompression == "gzip" {
-			compression = otlpmetrichttp.GzipCompression
-		}
-		httpOpts = append(httpOpts, otlpmetrichttp.WithCompression(compression))
-		return otlpmetrichttp.New(ctxTimeout, httpOpts...)
+// otlpResourceAttributes returns the attributes of a resource as OTLP
+// attributes.
+func otlpResourceAttributes(res *resource.Resource) []*commonpb.KeyValue {
+	kvs := make([]*commonpb.KeyValue, 0, res.Len())
+	for _, kv := range res.Attributes() {
+		kvs = append(kvs, stringKV(string(kv.Key), kv.Value.String()))
 	}
-
-	grpcOpts := []otlpmetricgrpc.Option{
-		otlpmetricgrpc.WithEndpoint(opts.OTLPEndpoint),
-		otlpmetricgrpc.WithRetry(otlpRetry),
-	}
-	if opts.OTLPInsecure {
-		grpcOpts = append(grpcOpts, otlpmetricgrpc.WithInsecure())
-	}
-	switch {
-	case opts.OTLPCompression == "gzip":
-		grpcOpts = append(grpcOpts, otlpmetricgrpc.WithCompressor("gzip"))
-	case otlpCompressionFromEnv():
-		// gRPC has no name for no compression: any name other than gzip
-		// selects none, and the OpenTelemetry SDK logs an "invalid
-		// compression type" error once, so it is only passed to override
-		// the environment.
-		grpcOpts = append(grpcOpts, otlpmetricgrpc.WithCompressor(opts.OTLPCompression))
-	}
-	return otlpmetricgrpc.New(ctxTimeout, grpcOpts...)
-}
-
-// otlpRetry is the retry policy of both exporters: their default, with the
-// time spent on one request bounded by otlpMaxRetryElapsed.
-var otlpRetry = otlpmetricgrpc.RetryConfig{
-	Enabled:         true,
-	InitialInterval: time.Second,
-	MaxInterval:     5 * time.Second,
-	MaxElapsedTime:  otlpMaxRetryElapsed,
-}
-
-// otlpCompressionFromEnv reports whether the environment sets the compression
-// of OTLP metric exports.
-func otlpCompressionFromEnv() bool {
-	return os.Getenv("OTEL_EXPORTER_OTLP_COMPRESSION") != "" || os.Getenv("OTEL_EXPORTER_OTLP_METRICS_COMPRESSION") != ""
+	return kvs
 }

@@ -32,11 +32,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/prometheus/client_golang/prometheus/testutil"
-	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
-	"go.opentelemetry.io/otel/sdk/metric"
-	"go.opentelemetry.io/otel/sdk/metric/metricdata"
-	"go.opentelemetry.io/otel/sdk/resource"
 	collectormetrics "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
+	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	"google.golang.org/protobuf/proto"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -48,11 +45,10 @@ import (
 	"k8s.io/kube-state-metrics/v2/pkg/options"
 )
 
-// recordingExporter records the data points of every request it is handed. The
-// batcher reuses a request's slices once Export returns, so they are copied.
+// recordingClient records every request it is handed, simplified. The batcher
+// drops a request's messages once Export returns, so they are copied.
 // fail, if set, returns the error for the nth request, counting from 1.
-type recordingExporter struct {
-	metric.Exporter
+type recordingClient struct {
 	mu       sync.Mutex
 	requests [][]recordedMetric
 	fail     func(n int) error
@@ -61,31 +57,60 @@ type recordingExporter struct {
 type recordedMetric struct {
 	name, description string
 	cumulative        bool
-	points            []metricdata.DataPoint[float64]
+	points            []recordedPoint
 }
 
-func (e *recordingExporter) Export(_ context.Context, rm *metricdata.ResourceMetrics) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+type recordedPoint struct {
+	attrs       map[string]string
+	value       float64
+	time, start uint64
+}
+
+func (c *recordingClient) Export(_ context.Context, req *collectormetrics.ExportMetricsServiceRequest) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	var request []recordedMetric
-	for _, sm := range rm.ScopeMetrics {
-		for _, m := range sm.Metrics {
-			r := recordedMetric{name: m.Name, description: m.Description}
-			switch data := m.Data.(type) {
-			case metricdata.Gauge[float64]:
-				r.points = append(r.points, data.DataPoints...)
-			case metricdata.Sum[float64]:
-				r.cumulative = true
-				r.points = append(r.points, data.DataPoints...)
+	for _, rm := range req.GetResourceMetrics() {
+		for _, sm := range rm.GetScopeMetrics() {
+			for _, m := range sm.GetMetrics() {
+				r := recordedMetric{name: m.GetName(), description: m.GetDescription()}
+				points := m.GetGauge().GetDataPoints()
+				if sum := m.GetSum(); sum != nil {
+					r.cumulative = true
+					points = sum.GetDataPoints()
+				}
+				for _, dp := range points {
+					r.points = append(r.points, recordedPoint{attrs: attrMap(dp.GetAttributes()), value: dp.GetAsDouble(), time: dp.GetTimeUnixNano(), start: dp.GetStartTimeUnixNano()})
+				}
+				request = append(request, r)
 			}
-			request = append(request, r)
 		}
 	}
-	e.requests = append(e.requests, request)
-	if e.fail != nil {
-		return e.fail(len(e.requests))
+	c.requests = append(c.requests, request)
+	if c.fail != nil {
+		return c.fail(len(c.requests))
 	}
 	return nil
+}
+
+func (c *recordingClient) Shutdown(context.Context) error { return nil }
+
+func attrMap(kvs []*commonpb.KeyValue) map[string]string {
+	m := make(map[string]string, len(kvs))
+	for _, kv := range kvs {
+		m[kv.GetKey()] = kv.GetValue().GetStringValue()
+	}
+	return m
+}
+
+// newTestHTTPClient returns an OTLP/HTTP client that sends uncompressed to url.
+func newTestHTTPClient(t testing.TB, url string) otlpClient {
+	t.Helper()
+	c, err := newOTLPClient(&options.Options{OTLPEndpoint: strings.TrimPrefix(url, "http://"), OTLPProtocol: "http", OTLPInsecure: true, OTLPCompression: "none"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
 }
 
 func newOTLPTestHandler(t testing.TB, stores ...*metricsstore.MetricsStore) *MetricsHandler {
@@ -129,8 +154,8 @@ func TestExportOTLPConvertsRenderedFamilies(t *testing.T) {
 	}
 
 	now := time.Unix(1700000000, 0)
-	exp := &recordingExporter{}
-	if err := newOTLPTestHandler(t, store).exportOTLP(context.Background(), otlpExport{exporter: exp, res: resource.Empty(), maxBytes: otlpMaxRequestBytes}, now); err != nil {
+	exp := &recordingClient{}
+	if err := newOTLPTestHandler(t, store).exportOTLP(context.Background(), otlpExport{client: exp, maxBytes: otlpMaxRequestBytes}, now); err != nil {
 		t.Fatal(err)
 	}
 
@@ -156,13 +181,13 @@ func TestExportOTLPConvertsRenderedFamilies(t *testing.T) {
 			t.Errorf("%s: cumulative = %v, want %v", name, m.cumulative, wantCumulative)
 		}
 		for _, dp := range m.points {
-			if !dp.Time.Equal(now) {
-				t.Errorf("%s: time = %v, want %v", name, dp.Time, now)
+			if dp.time != uint64(now.UnixNano()) {
+				t.Errorf("%s: time = %v, want %v", name, dp.time, now)
 			}
 			// The counters count from a point the rendered line does not
 			// carry, so no start time is claimed.
-			if !dp.StartTime.IsZero() {
-				t.Errorf("%s: start time = %v, want none", name, dp.StartTime)
+			if dp.start != 0 {
+				t.Errorf("%s: start time = %v, want none", name, dp.start)
 			}
 		}
 	}
@@ -171,13 +196,13 @@ func TestExportOTLPConvertsRenderedFamilies(t *testing.T) {
 		t.Errorf("description = %q, want the unescaped help text", d)
 	}
 	dp := got["kube_test_value"].points[0]
-	if v, _ := dp.Attributes.Value("note"); v.AsString() != "a \"quoted\" {value},\nwith a \\ backslash" {
-		t.Errorf("note = %q, want the unescaped label value", v.AsString())
+	if v := dp.attrs["note"]; v != "a \"quoted\" {value},\nwith a \\ backslash" {
+		t.Errorf("note = %q, want the unescaped label value", v)
 	}
-	if dp.Value != 0.5 {
-		t.Errorf("value = %v, want 0.5", dp.Value)
+	if dp.value != 0.5 {
+		t.Errorf("value = %v, want 0.5", dp.value)
 	}
-	if n := got["kube_test_phase"].points[0].Attributes.Len(); n != 0 {
+	if n := len(got["kube_test_phase"].points[0].attrs); n != 0 {
 		t.Errorf("a metric without labels has %d attributes", n)
 	}
 }
@@ -226,14 +251,11 @@ func TestExportOTLPSplitsIntoBoundedRequests(t *testing.T) {
 		mu.Unlock()
 	}))
 	defer srv.Close()
-	exp, err := otlpmetrichttp.New(context.Background(), otlpmetrichttp.WithEndpointURL(srv.URL+"/v1/metrics"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	exp := newTestHTTPClient(t, srv.URL)
 
 	const maxBytes = 64 << 10
 	now := time.Now()
-	if err := newOTLPTestHandler(t, store).exportOTLP(context.Background(), otlpExport{exporter: exp, res: resource.Default(), maxBytes: maxBytes}, now); err != nil {
+	if err := newOTLPTestHandler(t, store).exportOTLP(context.Background(), otlpExport{client: exp, maxBytes: maxBytes}, now); err != nil {
 		t.Fatal(err)
 	}
 
@@ -258,13 +280,13 @@ func TestExportOTLPContinuesAfterAFailedRequest(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	requests := promauto.With(reg).NewCounterVec(prometheus.CounterOpts{Name: "requests_total", Help: "Requests."}, []string{"result"})
 	requests.WithLabelValues("success")
-	exp := &recordingExporter{fail: func(n int) error {
+	exp := &recordingClient{fail: func(n int) error {
 		if n == 2 {
 			return errors.New("rejected")
 		}
 		return nil
 	}}
-	e := otlpExport{exporter: exp, res: resource.Empty(), self: reg, requests: requests, maxBytes: 16 << 10}
+	e := otlpExport{client: exp, self: reg, requests: requests, maxBytes: 16 << 10}
 
 	err := newOTLPTestHandler(t, newBenchStore(t, 100, 40)).exportOTLP(context.Background(), e, time.Now())
 	if err == nil || !strings.Contains(err.Error(), "1 of ") {
@@ -303,7 +325,7 @@ func TestExportOTLPStopsWhenTheContextIsDone(t *testing.T) {
 				ctx, cancel = context.WithTimeout(context.Background(), 10*time.Millisecond)
 			}
 			defer cancel()
-			exp := &recordingExporter{fail: func(int) error {
+			exp := &recordingClient{fail: func(int) error {
 				if !tt.deadline {
 					cancel()
 				}
@@ -311,7 +333,7 @@ func TestExportOTLPStopsWhenTheContextIsDone(t *testing.T) {
 				return ctx.Err()
 			}}
 			requests := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "requests_total", Help: "Requests."}, []string{"result"})
-			e := otlpExport{exporter: exp, res: resource.Empty(), requests: requests, maxBytes: 16 << 10}
+			e := otlpExport{client: exp, requests: requests, maxBytes: 16 << 10}
 
 			if err := newOTLPTestHandler(t, newBenchStore(t, 100, 40)).exportOTLP(ctx, e, time.Now()); err == nil {
 				t.Fatal("expected the export to fail")
@@ -347,8 +369,8 @@ func TestExportOTLPSkipsAFamilyWhoseTypeConflicts(t *testing.T) {
 	h := New(&options.Options{}, fake.NewSimpleClientset(), stub, false)
 	h.ConfigureSharding(context.Background(), 0, 1)
 
-	exp := &recordingExporter{}
-	if err := h.exportOTLP(context.Background(), otlpExport{exporter: exp, res: resource.Empty(), maxBytes: otlpMaxRequestBytes}, time.Now()); err != nil {
+	exp := &recordingClient{}
+	if err := h.exportOTLP(context.Background(), otlpExport{client: exp, maxBytes: otlpMaxRequestBytes}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if len(exp.requests) != 1 || len(exp.requests[0]) != 1 {
@@ -363,10 +385,10 @@ func TestExportOTLPSkipsAFamilyWhoseTypeConflicts(t *testing.T) {
 }
 
 func TestExportOTLPWithoutObjectsSendsNothing(t *testing.T) {
-	exp := &recordingExporter{}
+	exp := &recordingClient{}
 	now := time.Now()
 	store := metricsstore.NewMetricsStore([]string{"# HELP kube_x X.\n# TYPE kube_x gauge"}, nil)
-	if err := newOTLPTestHandler(t, store).exportOTLP(context.Background(), otlpExport{exporter: exp, res: resource.Empty(), maxBytes: otlpMaxRequestBytes}, now); err != nil {
+	if err := newOTLPTestHandler(t, store).exportOTLP(context.Background(), otlpExport{client: exp, maxBytes: otlpMaxRequestBytes}, now); err != nil {
 		t.Fatal(err)
 	}
 	if len(exp.requests) != 0 {
@@ -383,7 +405,7 @@ func TestParseLineRejectsMalformedLines(t *testing.T) {
 		`kube_x{a="1"} one`,
 		`{a="1"} 1`,
 	} {
-		if _, _, _, _, ok := b.parseLine([]byte(line)); ok {
+		if _, _, _, ok := b.parseLine([]byte(line)); ok {
 			t.Errorf("parseLine(%q) succeeded, want it rejected", line)
 		}
 	}
@@ -394,7 +416,7 @@ func TestParseLineRejectsMalformedLines(t *testing.T) {
 		`kube_x{a="1"} 5 12345678`: 5,
 		`kube_x +Inf`:              math.Inf(1),
 	} {
-		_, _, got, _, ok := b.parseLine([]byte(line))
+		_, _, got, ok := b.parseLine([]byte(line))
 		if !ok || got != want {
 			t.Errorf("parseLine(%q) = %v, %v, want %v", line, got, ok, want)
 		}
@@ -412,12 +434,8 @@ func BenchmarkExportOTLP(b *testing.B) {
 		maxBody = max(maxBody, n)
 	}))
 	defer srv.Close()
-	exp, err := otlpmetrichttp.New(context.Background(), otlpmetrichttp.WithEndpointURL(srv.URL+"/v1/metrics"))
-	if err != nil {
-		b.Fatal(err)
-	}
 
-	e := otlpExport{exporter: exp, res: resource.Default(), maxBytes: otlpMaxRequestBytes}
+	e := otlpExport{client: newTestHTTPClient(b, srv.URL), maxBytes: otlpMaxRequestBytes}
 	b.ReportAllocs()
 	for b.Loop() {
 		if err := h.exportOTLP(context.Background(), e, time.Now()); err != nil {

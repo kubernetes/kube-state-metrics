@@ -71,6 +71,16 @@ type MetricsWriterList []*MetricsWriter
 type MetricsWriter struct {
 	stores       []*MetricsStore
 	ResourceName string
+
+	// families caches what Families returns. It is a pointer because
+	// WriteAll takes the writer by value.
+	families *familiesCache
+}
+
+// familiesCache holds the family metadata of a writer, parsed once.
+type familiesCache struct {
+	once     sync.Once
+	metadata []FamilyMetadata
 }
 
 // NewMetricsWriter creates a new MetricsWriter.
@@ -78,6 +88,7 @@ func NewMetricsWriter(resourceName string, stores ...*MetricsStore) *MetricsWrit
 	return &MetricsWriter{
 		stores:       stores,
 		ResourceName: resourceName,
+		families:     &familiesCache{},
 	}
 }
 
@@ -93,13 +104,22 @@ type FamilyMetadata struct {
 }
 
 // Families returns the metadata of the families the writer renders, indexed
-// the same way as the rendered families RangeObjects hands out. It parses the
-// headers on every call, so that stores pay nothing for it unless it is used.
+// the same way as the rendered families RangeObjects hands out. The headers
+// are parsed on the first call, so that writers pay nothing for it unless it
+// is used. The result is shared and must not be modified.
 func (m *MetricsWriter) Families() []FamilyMetadata {
 	if len(m.stores) == 0 {
 		return nil
 	}
-	return parseFamilyMetadata(m.stores[0].headers)
+	// Writers built without NewMetricsWriter, such as those SanitizeHeaders
+	// returns for a scrape, have no cache.
+	if m.families == nil {
+		return parseFamilyMetadata(m.stores[0].headers)
+	}
+	m.families.once.Do(func() {
+		m.families.metadata = parseFamilyMetadata(m.stores[0].headers)
+	})
+	return m.families.metadata
 }
 
 // Synced reports whether every store of the writer has completed its initial

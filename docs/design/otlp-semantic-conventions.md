@@ -163,11 +163,13 @@ field) have no kube-state-metrics family and are not exported.
 | `ephemeral-storage`, `requests.ephemeral-storage` | `k8s.resourcequota.ephemeral_storage.request.{hard,used}` | `By` | |
 | `requests.storage`, `<class>.storageclass.storage.k8s.io/requests.storage` | `k8s.resourcequota.storage.request.{hard,used}` | `By` | `k8s.storageclass.name` = class, when given |
 | `persistentvolumeclaims`, `<class>.storageclass.storage.k8s.io/persistentvolumeclaims` | `k8s.resourcequota.persistentvolumeclaim_count.{hard,used}` | `{persistentvolumeclaim}` | `k8s.storageclass.name` = class, when given |
-| `hugepages-<size>`, `requests.hugepages-<size>` | `k8s.resourcequota.hugepage_count.request.{hard,used}` | `{hugepage}` | `k8s.hugepage.size` = size |
+| `hugepages-<size>`, `requests.hugepages-<size>` | `k8s.resourcequota.hugepage_count.request.{hard,used}` | `{hugepage}` | `k8s.hugepage.size` = size; the bytes kube-state-metrics reports divided by the page size |
 | `count/<resource>` and the object counts `pods`, `services`, `services.loadbalancers`, `services.nodeports`, `configmaps`, `secrets`, `replicationcontrollers`, `resourcequotas` | `k8s.resourcequota.object_count.{hard,used}` | `{object}` | `k8s.resourcequota.resource_name` = resource |
 | other resources, e.g. extended resources | passed through | | |
 
-All are UDCs.
+All are UDCs. A quota may set both `cpu` and `requests.cpu` (or `memory`,
+`ephemeral-storage`, `hugepages-<size>` and their `requests.` forms), which map to
+the same metric: the `requests.` form is mapped and the other passed through.
 
 ### Storage
 

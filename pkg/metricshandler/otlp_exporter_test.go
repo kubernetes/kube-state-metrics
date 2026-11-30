@@ -34,7 +34,7 @@ import (
 	"k8s.io/kube-state-metrics/v2/pkg/options"
 )
 
-// resource.Default() carries OTEL_SERVICE_NAME / OTEL_RESOURCE_ATTRIBUTES, which
+// resource.Environment() carries OTEL_SERVICE_NAME / OTEL_RESOURCE_ATTRIBUTES, which
 // is how cluster identity is attached in a multi-cluster setup. Our own values
 // must not paper over it.
 func TestOTLPResourceRespectsEnvironment(t *testing.T) {
@@ -80,18 +80,15 @@ func TestOTLPResourceRespectsEnvironment(t *testing.T) {
 	})
 
 	t.Run("keeps an explicit service name", func(t *testing.T) {
-		// resource.Default caches on first use, so this only exercises the
-		// merge when it is the first call in the process. Assert the mechanism
-		// instead: an environment-provided name must survive.
-		base := resource.NewWithAttributes(
-			resource.Default().SchemaURL(),
-			attribute.String("service.name", "ksm-prod"),
-		)
+		t.Setenv("OTEL_SERVICE_NAME", "ksm-prod")
+		if got, _ := attrOf(otlpResource(&options.Options{}), "service.name"); got != "ksm-prod" {
+			t.Errorf("service.name = %q, want the one from OTEL_SERVICE_NAME", got)
+		}
+		base := resource.NewSchemaless(attribute.String("service.name", "ksm-prod"))
 		if !hasServiceName(base) {
 			t.Fatal("an explicit service.name should be recognised")
 		}
-		if hasServiceName(resource.NewWithAttributes(
-			resource.Default().SchemaURL(),
+		if hasServiceName(resource.NewSchemaless(
 			attribute.String("service.name", "unknown_service:kube-state-metrics"),
 		)) {
 			t.Error("the unknown_service placeholder must not count as explicit")
@@ -261,5 +258,15 @@ func TestRunOTLPExportFinalExportWithAStoreThatNeverSyncs(t *testing.T) {
 	}
 	if sent() <= before {
 		t.Error("no final export on shutdown although exports already ran")
+	}
+}
+
+// The data is not built by the OpenTelemetry SDK, so the resource must not
+// claim it was.
+func TestOTLPResourceHasNoSDKAttributes(t *testing.T) {
+	for _, kv := range otlpResource(&options.Options{}).Attributes() {
+		if strings.HasPrefix(string(kv.Key), "telemetry.sdk.") {
+			t.Errorf("unexpected resource attribute %s=%s", kv.Key, kv.Value.String())
+		}
 	}
 }

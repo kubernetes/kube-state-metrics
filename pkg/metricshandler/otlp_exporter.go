@@ -207,15 +207,18 @@ func (m *MetricsHandler) unsyncedResources() []string {
 
 // otlpResource describes the process the metrics come from.
 //
-// resource.Default() carries the OTEL_SERVICE_NAME and OTEL_RESOURCE_ATTRIBUTES
-// values, which is how an operator attaches cluster identity in a multi-cluster
-// setup, so it is the base rather than something to replace. Our own values are
-// layered on top only where the environment has not already supplied them --
-// resource.Default() falls back to "unknown_service:<binary>" when nothing names
-// the service, and that fallback should lose to our name but an explicit
-// setting should win.
+// resource.Environment() carries the OTEL_SERVICE_NAME and
+// OTEL_RESOURCE_ATTRIBUTES values, which is how an operator attaches cluster
+// identity in a multi-cluster setup, so it is the base rather than something to
+// replace. Our own values are layered on top only where the environment has not
+// already supplied them. resource.Default() is not used: its telemetry.sdk.*
+// attributes would name the OpenTelemetry SDK, which does not build the data
+// here.
+//
+// An "unknown_service:..." name, as resource.Default() sets when nothing names
+// the service, is not taken as explicit, so our name replaces it.
 func otlpResource(opts *options.Options) *resource.Resource {
-	base := resource.Default()
+	base := resource.Environment()
 
 	var attrs []attribute.KeyValue
 	if !hasServiceName(base) {
@@ -260,7 +263,7 @@ func instanceID(opts *options.Options) string {
 }
 
 // hasServiceName reports whether the resource names the service as something
-// other than resource.Default()'s "unknown_service:<binary>" placeholder.
+// other than the "unknown_service:<binary>" placeholder.
 func hasServiceName(res *resource.Resource) bool {
 	name, ok := res.Set().Value("service.name")
 	return ok && !strings.HasPrefix(name.AsString(), "unknown_service")

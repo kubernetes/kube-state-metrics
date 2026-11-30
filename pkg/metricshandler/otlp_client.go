@@ -75,7 +75,8 @@ var (
 //
 // kube-state-metrics builds the protobuf requests itself rather than use the
 // OpenTelemetry SDK exporters, which take the SDK's own data model and convert
-// every export from it again.
+// every export from it again. They also send one resource per request, and the
+// semconv mode has one per object.
 type otlpClient interface {
 	Export(ctx context.Context, req *colmetricpb.ExportMetricsServiceRequest) error
 	Shutdown(ctx context.Context) error

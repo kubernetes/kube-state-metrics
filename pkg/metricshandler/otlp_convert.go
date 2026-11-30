@@ -50,11 +50,20 @@ const (
 	otlpResourceOverhead = 64
 )
 
+// The modes of OTLP export: the families as /metrics serves them, or shaped
+// as the OpenTelemetry semantic conventions for Kubernetes describe.
+const (
+	otlpModePrometheus = "prometheus"
+	otlpModeSemconv    = "semconv"
+)
+
 // otlpExport is where an export goes and what it sends besides the stores.
 type otlpExport struct {
 	client otlpClient
-	// resource describes kube-state-metrics itself, the resource every
-	// metric is exported on.
+	// mode is otlpModePrometheus or otlpModeSemconv.
+	mode string
+	// resource describes kube-state-metrics itself: the resource of the
+	// Prometheus mode, and part of every resource of the semconv mode.
 	resource []*commonpb.KeyValue
 	// self is kube-state-metrics' own telemetry; nil exports none.
 	self prometheus.Gatherer
@@ -87,7 +96,7 @@ func (m *MetricsHandler) exportOTLPWriters(ctx context.Context, e otlpExport, wr
 	// The self telemetry goes first and on its own, so that it arrives even
 	// when later requests fail: it is what tells a push-only deployment that
 	// they do.
-	b.openResource(e.resource)
+	b.openResource(e.resource, "")
 	for _, md := range selfMetrics(e.self, b.now) {
 		b.addMetric(md)
 	}
@@ -96,8 +105,18 @@ func (m *MetricsHandler) exportOTLPWriters(ctx context.Context, e otlpExport, wr
 	}
 
 	p := &otlpPrometheusWalk{b: b, cumulativeByName: map[string]bool{}}
+	var sc *semconvWalk
+	if e.mode == otlpModeSemconv {
+		sc = newSemconvWalk(b)
+	}
 	for _, w := range writers {
-		if p.writer(w) {
+		var stop bool
+		if kind, ok := semconvKinds[w.ResourceName]; ok && sc != nil {
+			stop = sc.writer(kind, w)
+		} else {
+			stop = p.writer(w)
+		}
+		if stop {
 			return b.err()
 		}
 	}
@@ -135,7 +154,7 @@ func (p *otlpPrometheusWalk) writer(w *metricsstore.MetricsWriter) (stop bool) {
 	}
 	b := p.b
 	if !b.resourceIs(b.resource) {
-		b.openResource(b.resource)
+		b.openResource(b.resource, "")
 	}
 	// Walk the families one at a time, as WriteAll does, so the data points of
 	// a metric are grouped into as few OTLP metrics as possible.
@@ -180,6 +199,8 @@ const (
 	otlpGauge otlpKind = iota
 	// otlpCounter is a monotonic cumulative sum.
 	otlpCounter
+	// otlpUpDownCounter is a non-monotonic cumulative sum.
+	otlpUpDownCounter
 )
 
 // otlpKindOf returns the OTLP type a family of the given type is exported as,
@@ -197,8 +218,8 @@ func otlpKindOf(familyType string) (otlpKind, bool) {
 
 // otlpMetricDesc describes a metric to export.
 type otlpMetricDesc struct {
-	name, help string
-	kind       otlpKind
+	name, help, unit string
+	kind             otlpKind
 }
 
 // otlpLabel is a label of a rendered line.
@@ -229,13 +250,14 @@ type otlpBatcher struct {
 	// cur is the resource data points are added to, and curAttrs its
 	// attributes, to open it again in the next request. byName indexes its
 	// metrics.
-	cur      *metricpb.ResourceMetrics
-	curAttrs []*commonpb.KeyValue
-	curSize  int
-	byName   map[string]*metricpb.Metric
+	cur       *metricpb.ResourceMetrics
+	curAttrs  []*commonpb.KeyValue
+	curSchema string
+	curSize   int
+	byName    map[string]*metricpb.Metric
 
-	// keys interns label keys, which repeat on every line of a family, for
-	// the whole export. values
+	// keys interns label and attribute keys, which repeat on every line of
+	// a family and on every object of a kind, for the whole export. values
 	// interns label values, and kvs attributes, which repeat across the
 	// families of an object and across objects, for one request.
 	keys   map[string]string
@@ -309,14 +331,19 @@ func (b *otlpBatcher) err() error {
 	}
 }
 
-// openResource starts a resource with the given attributes; data points are
-// added to it until the next.
-func (b *otlpBatcher) openResource(attrs []*commonpb.KeyValue) {
+// openResource starts a resource with the given attributes, and the schema URL
+// of the conventions its metrics follow, if any; data points are added to it
+// until the next.
+func (b *otlpBatcher) openResource(attrs []*commonpb.KeyValue, schemaURL string) {
 	b.cur = &metricpb.ResourceMetrics{
-		Resource:     &resourcepb.Resource{Attributes: attrs},
-		ScopeMetrics: []*metricpb.ScopeMetrics{{Scope: otlpScope}},
+		Resource:  &resourcepb.Resource{Attributes: attrs},
+		SchemaUrl: schemaURL,
+		ScopeMetrics: []*metricpb.ScopeMetrics{{
+			Scope:     otlpScope,
+			SchemaUrl: schemaURL,
+		}},
 	}
-	b.curAttrs = attrs
+	b.curAttrs, b.curSchema = attrs, schemaURL
 	b.curSize = otlpResourceOverhead + attrsSize(attrs)
 	b.req.ResourceMetrics = append(b.req.ResourceMetrics, b.cur)
 	clear(b.byName)
@@ -369,7 +396,7 @@ func (b *otlpBatcher) addPoint(desc otlpMetricDesc, labels []otlpLabel, value fl
 	for _, l := range labels {
 		size += otlpAttributeOverhead + len(l.key) + len(l.value)
 	}
-	newMetricSize := otlpMetricOverhead + len(desc.name) + len(desc.help)
+	newMetricSize := otlpMetricOverhead + len(desc.name) + len(desc.help) + len(desc.unit)
 	m, exists := b.byName[desc.name]
 	grow := size
 	if !exists {
@@ -381,7 +408,7 @@ func (b *otlpBatcher) addPoint(desc otlpMetricDesc, labels []otlpLabel, value fl
 		if b.flush() {
 			return true
 		}
-		b.openResource(b.curAttrs)
+		b.openResource(b.curAttrs, b.curSchema)
 		exists = false
 	}
 	if !exists {
@@ -433,12 +460,12 @@ func (b *otlpBatcher) addMetric(m *metricpb.Metric) {
 // newMetric returns a new, empty metric, allocated from chunks.
 func (b *otlpBatcher) newMetric(desc otlpMetricDesc) *metricpb.Metric {
 	m := b.metrics.next()
-	m.Name, m.Description = desc.name, desc.help
+	m.Name, m.Description, m.Unit = desc.name, desc.help, desc.unit
 	switch desc.kind {
-	case otlpCounter:
+	case otlpCounter, otlpUpDownCounter:
 		sum := b.sums.next()
 		sum.AggregationTemporality = metricpb.AggregationTemporality_AGGREGATION_TEMPORALITY_CUMULATIVE
-		sum.IsMonotonic = true
+		sum.IsMonotonic = desc.kind == otlpCounter
 		data := b.sumData.next()
 		data.Sum = sum
 		m.Data = data
@@ -460,6 +487,17 @@ func (b *otlpBatcher) kv(key, value string) *commonpb.KeyValue {
 	kv := stringKV(key, value)
 	b.kvs[k] = kv
 	return kv
+}
+
+// intern returns prefix+key, allocated once per export.
+func (b *otlpBatcher) intern(prefix, key string) string {
+	// The concatenation in the lookup does not allocate.
+	if s, ok := b.keys[prefix+key]; ok {
+		return s
+	}
+	s := prefix + key
+	b.keys[s] = s
+	return s
 }
 
 // stringKV returns an attribute with a string value.

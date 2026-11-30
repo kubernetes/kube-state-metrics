@@ -253,10 +253,9 @@ function test_otlp() {
     fi
 
     # Prometheus turns the OTLP resource attributes into target_info. It is
-    # absent when the exporter sends a nil resource, and misses the
-    # telemetry_sdk_* attributes when the resource replaces resource.Default()
-    # rather than extending it -- which is also what makes OTEL_RESOURCE_ATTRIBUTES
-    # work.
+    # absent when the exporter sends no resource attributes. The resource must
+    # not carry the OpenTelemetry SDK's telemetry_sdk_* attributes, as the SDK
+    # does not build the data.
     #
     # The metric descriptions are covered by unit tests instead: Prometheus only
     # serves /api/v1/metadata for scrape targets, so metadata ingested over OTLP
@@ -267,8 +266,8 @@ function test_otlp() {
         kubectl logs deployment/kube-state-metrics -n kube-system
         exit 1
     fi
-    if ! echo "${TARGET_INFO}" | grep -q '"telemetry_sdk_name":"opentelemetry"'; then
-        echo "Expected target_info to retain the SDK attributes from resource.Default(), got: ${TARGET_INFO}"
+    if grep -q '"telemetry_sdk_name"' <<<"${TARGET_INFO}"; then
+        echo "Expected target_info without the OpenTelemetry SDK attributes, got: ${TARGET_INFO}"
         exit 1
     fi
     echo "OTLP resource attributes: ${TARGET_INFO}"

@@ -108,7 +108,12 @@ func (m *MetricsHandler) RunOTLPExport(ctx context.Context, reg *prometheus.Regi
 	e.requests.WithLabelValues("success")
 	e.requests.WithLabelValues("error")
 
+	// exported records that an export has run: from then on the collector
+	// holds whatever this run has, so a final export adds to it even when
+	// some store never synced.
+	exported := false
 	export := func() {
+		exported = true
 		// An export may take up to an interval, so that against an
 		// unreachable collector exports do not pile up.
 		exportCtx, cancel := context.WithTimeout(ctx, m.opts.OTLPInterval)
@@ -122,11 +127,15 @@ func (m *MetricsHandler) RunOTLPExport(ctx context.Context, reg *prometheus.Regi
 	// The first export goes out once the stores have synced, so that a
 	// restart or config reload leaves a gap of about the sync time rather
 	// than an interval, and does not send a partial cluster. A store that
-	// never syncs, e.g. for lack of RBAC, holds it back for one interval.
+	// never syncs, e.g. for lack of RBAC or an API the cluster does not
+	// serve, holds it back for one interval.
 	_ = wait.PollUntilContextTimeout(ctx, otlpSyncPollInterval, m.opts.OTLPInterval, false, func(context.Context) (bool, error) {
 		return m.storesSynced(), nil
 	})
 	if ctx.Err() == nil {
+		if unsynced := m.unsyncedResources(); len(unsynced) > 0 {
+			klog.InfoS("Exporting to OTLP before every store has synced", "unsynced", unsynced)
+		}
 		export()
 	}
 
@@ -135,7 +144,7 @@ func (m *MetricsHandler) RunOTLPExport(ctx context.Context, reg *prometheus.Regi
 	for {
 		select {
 		case <-ctx.Done():
-			m.stopOTLPExport(e)
+			m.stopOTLPExport(e, exported)
 			return nil
 		case <-ticker.C:
 			export()
@@ -146,10 +155,11 @@ func (m *MetricsHandler) RunOTLPExport(ctx context.Context, reg *prometheus.Regi
 // stopOTLPExport sends a last export, with the changes since the previous one
 // that a restart would otherwise lose, and shuts the exporter down. The
 // reflectors may stop while it runs, but the rendered metrics stay readable.
-// It is skipped while the stores have not synced, as it would send a partial
-// cluster.
-func (m *MetricsHandler) stopOTLPExport(e otlpExport) {
-	if m.storesSynced() {
+// Before the first export, it is skipped while the stores have not synced, as
+// it would send a partial cluster. After it, a store that never syncs does not
+// hold the final export back: the earlier exports already went without it.
+func (m *MetricsHandler) stopOTLPExport(e otlpExport, exported bool) {
+	if exported || m.storesSynced() {
 		ctx, cancel := context.WithTimeout(context.Background(), otlpShutdownTimeout)
 		defer cancel()
 		if err := m.exportOTLP(ctx, e, time.Now()); err != nil {
@@ -179,6 +189,20 @@ func (m *MetricsHandler) storesSynced() bool {
 		}
 	}
 	return true
+}
+
+// unsyncedResources names the resources whose stores have not completed their
+// initial list.
+func (m *MetricsHandler) unsyncedResources() []string {
+	m.mtx.RLock()
+	defer m.mtx.RUnlock()
+	var names []string
+	for _, w := range m.metricsWriters {
+		if !w.Synced() {
+			names = append(names, w.ResourceName)
+		}
+	}
+	return names
 }
 
 // otlpResource describes the process the metrics come from.

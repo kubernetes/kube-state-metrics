@@ -159,6 +159,8 @@ func TestRunOTLPExportExportsOnSyncAndOnShutdown(t *testing.T) {
 	otlpSyncPollInterval = 10 * time.Millisecond
 
 	ctx, cancel := context.WithCancel(context.Background())
+	// Stops the exporter when the test fails before it does.
+	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- h.RunOTLPExport(ctx, nil) }()
 
@@ -194,5 +196,70 @@ func TestRunOTLPExportExportsOnSyncAndOnShutdown(t *testing.T) {
 		if enc != "" {
 			t.Errorf("request sent with Content-Encoding %q, want none", enc)
 		}
+	}
+}
+
+// A store that never syncs, e.g. for an API the cluster does not serve, holds
+// the first export back for an interval, but not the final one once exports
+// have gone out without it.
+func TestRunOTLPExportFinalExportWithAStoreThatNeverSyncs(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		requests int
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		requests++
+	}))
+	defer srv.Close()
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return requests
+	}
+
+	// Objects are added but Replace never runs, so the store never syncs.
+	store := newBenchStore(t, 0, 2)
+	if err := store.Add(testPod("a")); err != nil {
+		t.Fatal(err)
+	}
+	h := newOTLPTestHandler(t, store)
+	h.opts = &options.Options{
+		EnableOTLPExport: true,
+		OTLPEndpoint:     u.Host,
+		OTLPProtocol:     "http",
+		OTLPInsecure:     true,
+		OTLPInterval:     100 * time.Millisecond,
+		OTLPCompression:  "none",
+	}
+	defer func(d time.Duration) { otlpSyncPollInterval = d }(otlpSyncPollInterval)
+	otlpSyncPollInterval = 10 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- h.RunOTLPExport(ctx, nil) }()
+
+	if err := wait.PollUntilContextTimeout(context.Background(), 10*time.Millisecond, 5*time.Second, true, func(context.Context) (bool, error) {
+		return sent() > 0, nil
+	}); err != nil {
+		cancel()
+		<-done
+		t.Fatal("no export after the first interval")
+	}
+	// Stop between two ticks, so that only the final export can add a request.
+	time.Sleep(20 * time.Millisecond)
+	before := sent()
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("RunOTLPExport returned %v", err)
+	}
+	if sent() <= before {
+		t.Error("no final export on shutdown although exports already ran")
 	}
 }

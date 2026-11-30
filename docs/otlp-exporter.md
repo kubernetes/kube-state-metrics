@@ -96,10 +96,12 @@ not pile up. The next interval sends everything again.
 
 The first export goes out as soon as every store has completed its initial list,
 rather than one interval after startup, and a last export goes out on shutdown,
-bounded to 5 seconds, unless the stores have not synced yet. A restart or config
-reload therefore leaves a gap of about the time the stores take to sync, rather
-than up to two intervals. A store that never syncs, for example for lack of RBAC
-permissions, delays the first export until the first interval has passed. With
+bounded to 5 seconds, unless no export has run yet and the stores have not
+synced. A restart or config reload therefore leaves a gap of about the time the
+stores take to sync, rather than up to two intervals. A store that never syncs,
+for example for lack of RBAC permissions or because the cluster does not serve
+its API, delays the first export until the first interval has passed; the
+exporter then logs which resources have not synced. With
 OTLP export enabled, shutdown can take up to 6 seconds longer, so leave that
 much more room between `--shutdown-delay` and the pod's
 `terminationGracePeriodSeconds`.

@@ -45,9 +45,10 @@ type semconvKind struct {
 	// containers is set for pods, whose container-level lines go to a
 	// resource per container.
 	containers bool
-	// infoAttrs maps the labels of info families that describe the object
-	// to the resource attributes they become, by family.
-	infoAttrs map[string]map[string]string
+	// infoAttrs lists the labels of info families that describe the object
+	// and the resource attributes they become, by family. It is a slice so
+	// that the attributes come in the same order on every export.
+	infoAttrs map[string][]semconvInfoAttr
 
 	// Derived from the above by init.
 	nameKey, uidKey                              string
@@ -55,10 +56,16 @@ type semconvKind struct {
 	labelPrefix, annotationPrefix                string
 }
 
+// semconvInfoAttr is a label of an info family that becomes a resource
+// attribute.
+type semconvInfoAttr struct {
+	label, attr string
+}
+
 // semconvKinds maps the resource names of the writers to their kinds.
 var semconvKinds = map[string]*semconvKind{
 	"pods": {otel: "pod", nameLabel: "pod", family: "kube_pod", labelAttrs: true, containers: true,
-		infoAttrs: map[string]map[string]string{"kube_pod_info": {"node": "k8s.node.name", "pod_ip": "k8s.pod.ip"}}},
+		infoAttrs: map[string][]semconvInfoAttr{"kube_pod_info": {{"node", "k8s.node.name"}, {"pod_ip", "k8s.pod.ip"}}}},
 	"nodes":                    {otel: "node", nameLabel: "node", family: "kube_node", labelAttrs: true},
 	"namespaces":               {otel: "namespace", nameLabel: "namespace", family: "kube_namespace", labelAttrs: true},
 	"deployments":              {otel: "deployment", nameLabel: "deployment", family: "kube_deployment", labelAttrs: true},
@@ -312,9 +319,9 @@ func (w *semconvWalk) objectAttributes() []*commonpb.KeyValue {
 				}
 			}
 		default:
-			for label, key := range k.infoAttrs[l.name] {
-				if v := l.label(label); v != "" {
-					attrs = append(attrs, b.kv(key, v))
+			for _, a := range k.infoAttrs[l.name] {
+				if v := l.label(a.label); v != "" {
+					attrs = append(attrs, b.kv(a.attr, v))
 				}
 			}
 		}
@@ -401,7 +408,7 @@ func (w *semconvWalk) passThroughLabels(l *semconvLine) []otlpLabel {
 				continue
 			}
 		}
-		if _, ok := info[lb.key]; ok {
+		if slices.ContainsFunc(info, func(a semconvInfoAttr) bool { return a.label == lb.key }) {
 			continue
 		}
 		w.scratch = append(w.scratch, lb)

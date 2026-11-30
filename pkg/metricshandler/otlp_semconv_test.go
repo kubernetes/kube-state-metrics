@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	collectormetrics "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/kubernetes/fake"
@@ -402,5 +403,57 @@ func TestExportOTLPSemconvOtherKinds(t *testing.T) {
 	}
 	if res := resources[cm.resource]; len(res) != 5 || res["k8s.pod.name"] != "ksm-0" {
 		t.Errorf("kube_configmap_info resource = %v, want only kube-state-metrics' own", resources[cm.resource])
+	}
+}
+
+// attrOrderClient records the attribute keys of every resource, in order.
+type attrOrderClient struct {
+	keys [][]string
+}
+
+func (c *attrOrderClient) Export(_ context.Context, req *collectormetrics.ExportMetricsServiceRequest) error {
+	for _, rm := range req.GetResourceMetrics() {
+		var keys []string
+		for _, kv := range rm.GetResource().GetAttributes() {
+			keys = append(keys, kv.GetKey())
+		}
+		c.keys = append(c.keys, keys)
+	}
+	return nil
+}
+
+func (c *attrOrderClient) Shutdown(context.Context) error { return nil }
+
+// The attributes of a resource come in the same order on every export, so
+// that the requests of two exports of the same objects are the same.
+func TestExportOTLPSemconvAttributeOrderIsStable(t *testing.T) {
+	w := testWriter(t, "pods", []testFamily{
+		{"kube_pod_info", "info", func(n string) []testLine {
+			return []testLine{line(1, pod(n, "node", "node-1", "pod_ip", "10.0.0.1")...)}
+		}},
+	}, "p")
+	h := New(&options.Options{}, fake.NewSimpleClientset(), &stubStoreBuilder{buildWriters: metricsstore.MetricsWriterList{w}}, false)
+	h.ConfigureSharding(context.Background(), 0, 1)
+
+	var first []string
+	for i := range 20 {
+		client := &attrOrderClient{}
+		e := otlpExport{client: client, mode: otlpModeSemconv, maxBytes: otlpMaxRequestBytes}
+		if err := h.exportOTLP(context.Background(), e, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if len(client.keys) != 1 {
+			t.Fatalf("export %d: %d resources, want 1", i, len(client.keys))
+		}
+		if i == 0 {
+			first = client.keys[0]
+			continue
+		}
+		if !slices.Equal(client.keys[0], first) {
+			t.Fatalf("export %d: attribute keys %v, export 0: %v", i, client.keys[0], first)
+		}
+	}
+	if want := []string{"k8s.namespace.name", "k8s.pod.name", "k8s.pod.uid", "k8s.node.name", "k8s.pod.ip"}; !slices.Equal(first, want) {
+		t.Errorf("attribute keys %v, want %v", first, want)
 	}
 }

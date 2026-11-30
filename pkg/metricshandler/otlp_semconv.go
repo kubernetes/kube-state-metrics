@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
+	apiresource "k8s.io/apimachinery/pkg/api/resource"
 
 	metricsstore "k8s.io/kube-state-metrics/v2/pkg/metrics_store"
 )
@@ -165,11 +166,12 @@ type semconvWalk struct {
 
 	// Set per writer: the kind of its objects, the rule of each of its
 	// families, and whether they include the sources of zero-valued
-	// defaults.
+	// defaults. The reasons are indexed by whether the container is an
+	// init container, as their families can be denylisted apart.
 	kind              *semconvKind
 	rules             []semconvRule
-	waitingReasons    bool
-	terminatedReasons bool
+	waitingReasons    [2]bool
+	terminatedReasons [2]bool
 	lbIngress         bool
 
 	// lines holds the lines of the object being exported, labelBuf their
@@ -201,14 +203,18 @@ func (w *semconvWalk) writer(kind *semconvKind, mw *metricsstore.MetricsWriter) 
 	families := mw.Families()
 	w.kind = kind
 	w.rules = w.rules[:0]
-	w.waitingReasons, w.terminatedReasons, w.lbIngress = false, false, false
+	w.waitingReasons, w.terminatedReasons, w.lbIngress = [2]bool{}, [2]bool{}, false
 	for _, f := range families {
 		w.rules = append(w.rules, semconvRules[f.Name])
 		switch f.Name {
-		case "kube_pod_container_status_waiting_reason", "kube_pod_init_container_status_waiting_reason":
-			w.waitingReasons = true
-		case "kube_pod_container_status_terminated_reason", "kube_pod_init_container_status_terminated_reason":
-			w.terminatedReasons = true
+		case "kube_pod_container_status_waiting_reason":
+			w.waitingReasons[0] = true
+		case "kube_pod_init_container_status_waiting_reason":
+			w.waitingReasons[1] = true
+		case "kube_pod_container_status_terminated_reason":
+			w.terminatedReasons[0] = true
+		case "kube_pod_init_container_status_terminated_reason":
+			w.terminatedReasons[1] = true
 		case "kube_service_status_load_balancer_ingress":
 			w.lbIngress = true
 		}
@@ -402,8 +408,14 @@ func (w *semconvWalk) resource(attrs []*commonpb.KeyValue, container string, lin
 // it comes from is exported.
 func (w *semconvWalk) defaults(container string, lines []semconvLine) {
 	if container != "" {
+		// An init container's lines come from the init container families,
+		// and a container name is unique across both kinds within a pod.
+		init := 0
+		if slices.ContainsFunc(lines, func(l semconvLine) bool { return strings.HasPrefix(l.name, "kube_pod_init_container_") }) {
+			init = 1
+		}
 		for _, r := range semconvContainerReasons {
-			if r.waiting && w.waitingReasons || !r.waiting && w.terminatedReasons {
+			if r.waiting && w.waitingReasons[init] || !r.waiting && w.terminatedReasons[init] {
 				w.point(&descContainerStatusReason, "k8s.container.status.reason", r.reason)
 			}
 		}
@@ -595,8 +607,20 @@ func resourceQuota(w *semconvWalk, l *semconvLine) bool {
 		}
 		return ok
 	}
+	// A quota may set both a resource and its "requests." form, which map to
+	// the same metric. The "requests." form is mapped, and the other passed
+	// through, whichever comes first.
+	if !strings.HasPrefix(resource, "requests.") && !strings.HasPrefix(resource, "limits.") && w.quotaHas(l, "requests."+resource) {
+		return false
+	}
 	if size, ok := strings.CutPrefix(strings.TrimPrefix(resource, "requests."), "hugepages-"); ok {
-		w.point([2]*otlpMetricDesc{&descQuotaHugepageCountRequestHard, &descQuotaHugepageCountRequestUsed}[used], "k8s.hugepage.size", size).value = l.value
+		// kube-state-metrics reports huge pages in bytes, the metric
+		// counts pages.
+		page, err := apiresource.ParseQuantity(size)
+		if err != nil || page.Sign() <= 0 {
+			return false
+		}
+		w.point([2]*otlpMetricDesc{&descQuotaHugepageCountRequestHard, &descQuotaHugepageCountRequestUsed}[used], "k8s.hugepage.size", size).value = l.value / page.AsApproximateFloat64()
 		return true
 	}
 	descs, ok := semconvQuotas[resource]
@@ -612,6 +636,18 @@ func resourceQuota(w *semconvWalk, l *semconvLine) bool {
 		return false
 	}
 	return true
+}
+
+// quotaHas reports whether the quota of l also has a line of the same type for
+// resource.
+func (w *semconvWalk) quotaHas(l *semconvLine, resource string) bool {
+	typ := l.label("type")
+	for i := range w.lines {
+		if o := &w.lines[i]; o.name == l.name && o.label("resource") == resource && o.label("type") == typ {
+			return true
+		}
+	}
+	return false
 }
 
 func udc(name, unit, help string) otlpMetricDesc {

@@ -197,6 +197,11 @@ func TestExportOTLPSemconvPods(t *testing.T) {
 		{"kube_pod_container_status_waiting_reason", "gauge", func(n string) []testLine {
 			return []testLine{line(1, pod(n, "container", "sidecar", "reason", "CrashLoopBackOff")...)}
 		}},
+		// Without the init container reason families, as with
+		// --metric-denylist.
+		{"kube_pod_init_container_status_waiting", "gauge", func(n string) []testLine {
+			return []testLine{line(1, pod(n, "container", "init")...)}
+		}},
 		{"kube_pod_container_status_restarts_total", "counter", func(n string) []testLine {
 			return []testLine{line(0, pod(n, "container", "app")...), line(7, pod(n, "container", "sidecar")...)}
 		}},
@@ -272,6 +277,14 @@ func checkSemconvContainers(t *testing.T, ms []recordedMetric, resources []map[s
 	if got := pointValues(metricOf(t, ms, resources, "k8s.container.status.reason", app), "k8s.container.status.reason"); len(got) != 5 {
 		t.Errorf("app k8s.container.status.reason = %v, want the 5 waiting reasons at 0", got)
 	}
+	// The init container reason families are absent, so an init container
+	// gets no zeros from the regular containers' families.
+	metricOf(t, ms, resources, "k8s.container.status.state", map[string]string{"k8s.pod.name": "p1", "k8s.container.name": "init"})
+	for _, m := range ms {
+		if m.name == "k8s.container.status.reason" && resources[m.resource]["k8s.container.name"] == "init" {
+			t.Errorf("init container k8s.container.status.reason = %+v, want none", m.points)
+		}
+	}
 	if m := metricOf(t, ms, resources, "k8s.container.restart.count", sidecar); m.points[0].value != 7 || m.monotonic {
 		t.Errorf("sidecar k8s.container.restart.count = %+v, want 7 as an UpDownCounter", m)
 	}
@@ -296,7 +309,9 @@ func TestExportOTLPSemconvOtherKinds(t *testing.T) {
 			q(4, "limits.cpu", "hard"),
 			q(1<<30, "requests.memory", "used"),
 			q(1<<40, "gold.storageclass.storage.k8s.io/requests.storage", "hard"),
-			q(8, "hugepages-2Mi", "hard"),
+			q(1<<30, "hugepages-2Mi", "hard"),
+			q(10, "cpu", "hard"),
+			q(20, "requests.cpu", "hard"),
 			q(3, "count/deployments.apps", "used"),
 			q(2, "requests.nvidia.com/gpu", "hard"),
 		}
@@ -341,7 +356,8 @@ func TestExportOTLPSemconvOtherKinds(t *testing.T) {
 		"k8s.resourcequota.cpu.limit.hard":              4,
 		"k8s.resourcequota.memory.request.used":         1 << 30,
 		"k8s.resourcequota.storage.request.hard":        1 << 40,
-		"k8s.resourcequota.hugepage_count.request.hard": 8,
+		"k8s.resourcequota.hugepage_count.request.hard": 512,
+		"k8s.resourcequota.cpu.request.hard":            20,
 		"k8s.resourcequota.object_count.used":           3,
 	} {
 		if m := metricOf(t, ms, resources, name, q); m.points[0].value != want {
@@ -357,9 +373,10 @@ func TestExportOTLPSemconvOtherKinds(t *testing.T) {
 	if a := metricOf(t, ms, resources, "k8s.resourcequota.object_count.used", q).points[0].attrs; a["k8s.resourcequota.resource_name"] != "count/deployments.apps" {
 		t.Errorf("object count quota attributes = %v, want the resource name", a)
 	}
-	// An extended resource has no metric of the conventions.
-	if a := metricOf(t, ms, resources, "kube_resourcequota", q).points[0].attrs; a["resource"] != "requests.nvidia.com/gpu" {
-		t.Errorf("extended resource quota attributes = %v, want it passed through", a)
+	// An extended resource has no metric of the conventions, and cpu is
+	// passed through next to requests.cpu.
+	if got := pointValues(metricOf(t, ms, resources, "kube_resourcequota", q), "resource"); len(got) != 2 || got["requests.nvidia.com/gpu"] != 2 || got["cpu"] != 10 {
+		t.Errorf("passed through quota resources = %v, want the GPU and cpu", got)
 	}
 
 	h := map[string]string{"k8s.hpa.name": "h"}

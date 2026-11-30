@@ -86,6 +86,17 @@ their schema URL. The mapping and its limits, e.g. label keys stay in their
 Prometheus form (`k8s.pod.label.app_kubernetes_io_name`), are in
 [the design document](design/otlp-semantic-conventions.md).
 
+In the `semconv` mode, what tells objects apart, such as `k8s.pod.name` and
+`k8s.namespace.name`, is only on the resource. A backend that turns OTLP into
+Prometheus series has to promote these resource attributes to labels, or the
+series of different objects get the same labels and all but one are dropped.
+By default, Prometheus' OTLP receiver and the Collector's
+`prometheusremotewrite` exporter promote only `service.name` and
+`service.instance.id`. Set `otlp.promote_resource_attributes` (or
+`otlp.promote_all_resource_attributes`) in Prometheus, or
+`resource_to_telemetry_conversion` in the exporter, or send to a backend that
+keeps resources, such as one native to OpenTelemetry.
+
 ## Metric conversion
 
 `kube-state-metrics` converts its internal metrics (which follow the OpenMetrics/Prometheus model) to OTLP metrics as follows:

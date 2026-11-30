@@ -230,6 +230,17 @@ func TestValidate(t *testing.T) {
 			name:   "last shard of a sharded set",
 			mutate: func(o *Options) { o.Shard = 2; o.TotalShards = 3 },
 		},
+		{
+			name:    "OTLP export without an endpoint",
+			mutate:  func(o *Options) { o.EnableOTLPExport = true },
+			wantErr: true,
+		},
+		{
+			// The endpoint may be in the config file, which is merged after
+			// Validate runs.
+			name:   "OTLP export without an endpoint, with a config file",
+			mutate: func(o *Options) { o.EnableOTLPExport = true; o.Config = "/etc/ksm/config.yaml" },
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := NewOptions()

@@ -125,9 +125,12 @@ var semconvContainerReasons = []struct {
 
 // semconvLine is a parsed line of an object's families.
 type semconvLine struct {
-	name   string
-	help   string
-	kind   otlpKind
+	name string
+	help string
+	kind otlpKind
+	// rule maps the line to the conventions' metrics; nil passes it
+	// through.
+	rule   semconvRule
 	labels []otlpLabel
 	value  float64
 	// group is 0 for a line of the object itself, and i+1 for one of its
@@ -160,9 +163,11 @@ type semconvWalk struct {
 	// describes the object.
 	base []*commonpb.KeyValue
 
-	// Set per writer: the kind of its objects, and whether its families
-	// include the sources of zero-valued defaults.
+	// Set per writer: the kind of its objects, the rule of each of its
+	// families, and whether they include the sources of zero-valued
+	// defaults.
 	kind              *semconvKind
+	rules             []semconvRule
 	waitingReasons    bool
 	terminatedReasons bool
 	lbIngress         bool
@@ -195,8 +200,10 @@ func newSemconvWalk(b *otlpBatcher) *semconvWalk {
 func (w *semconvWalk) writer(kind *semconvKind, mw *metricsstore.MetricsWriter) (stop bool) {
 	families := mw.Families()
 	w.kind = kind
+	w.rules = w.rules[:0]
 	w.waitingReasons, w.terminatedReasons, w.lbIngress = false, false, false
 	for _, f := range families {
+		w.rules = append(w.rules, semconvRules[f.Name])
 		switch f.Name {
 		case "kube_pod_container_status_waiting_reason", "kube_pod_init_container_status_waiting_reason":
 			w.waitingReasons = true
@@ -214,9 +221,10 @@ func (w *semconvWalk) writer(kind *semconvKind, mw *metricsstore.MetricsWriter) 
 	return stop
 }
 
-// object exports one object, and reports whether the export has to stop.
+// object exports one object from its rendered families, and reports whether
+// the export has to stop.
 func (w *semconvWalk) object(families []metricsstore.FamilyMetadata, rendered [][]byte) (stop bool) {
-	w.lines, w.labelBuf, w.containers = w.lines[:0], w.labelBuf[:0], w.containers[:0]
+	w.resetLines()
 	for i, family := range families {
 		if i >= len(rendered) {
 			break
@@ -226,26 +234,44 @@ func (w *semconvWalk) object(families []metricsstore.FamilyMetadata, rendered []
 			continue
 		}
 		w.b.addLines(rendered[i], func(name []byte, labels []otlpLabel, value float64) bool {
-			n := family.Name
+			n, rule := family.Name, w.rules[i]
 			if string(name) != n {
 				n = string(name)
+				rule = semconvRules[n]
 			}
-			start := len(w.labelBuf)
-			w.labelBuf = append(w.labelBuf, labels...)
-			l := semconvLine{name: n, help: family.Help, kind: kind, labels: w.labelBuf[start:len(w.labelBuf):len(w.labelBuf)], value: value}
-			// Only pods have containers; other kinds' container labels,
-			// e.g. an HPA's target container, are ordinary attributes.
-			if c := l.label("container"); c != "" && w.kind.containers {
-				l.group = slices.Index(w.containers, c) + 1
-				if l.group == 0 {
-					w.containers = append(w.containers, c)
-					l.group = len(w.containers)
-				}
-			}
-			w.lines = append(w.lines, l)
+			w.addLine(n, family.Help, kind, rule, labels, value)
 			return false
 		})
 	}
+	return w.exportLines()
+}
+
+// resetLines drops the lines of the previous object.
+func (w *semconvWalk) resetLines() {
+	w.lines, w.labelBuf, w.containers = w.lines[:0], w.labelBuf[:0], w.containers[:0]
+}
+
+// addLine records a line of the object being exported. labels is copied.
+func (w *semconvWalk) addLine(name, help string, kind otlpKind, rule semconvRule, labels []otlpLabel, value float64) {
+	start := len(w.labelBuf)
+	w.labelBuf = append(w.labelBuf, labels...)
+	l := semconvLine{name: name, help: help, kind: kind, rule: rule, labels: w.labelBuf[start:len(w.labelBuf):len(w.labelBuf)], value: value}
+	// Only pods have containers; other kinds' container labels, e.g. an
+	// HPA's target container, are ordinary attributes.
+	if c := l.label("container"); c != "" && w.kind.containers {
+		l.group = slices.Index(w.containers, c) + 1
+		if l.group == 0 {
+			w.containers = append(w.containers, c)
+			l.group = len(w.containers)
+		}
+	}
+	w.lines = append(w.lines, l)
+}
+
+// exportLines exports the object whose lines addLine recorded: its own
+// resource, then one per container. It reports whether the export has to
+// stop.
+func (w *semconvWalk) exportLines() (stop bool) {
 	if len(w.lines) == 0 {
 		return false
 	}
@@ -355,7 +381,7 @@ func (w *semconvWalk) resource(attrs []*commonpb.KeyValue, container string, lin
 			// These went into the resource's attributes in full.
 			continue
 		}
-		if rule, ok := semconvRules[l.name]; ok && rule(w, l) {
+		if l.rule != nil && l.rule(w, l) {
 			continue
 		}
 		if b.addPoint(otlpMetricDesc{name: l.name, help: l.help, kind: l.kind}, w.passThroughLabels(l), l.value) {

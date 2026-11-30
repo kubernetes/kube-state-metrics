@@ -295,7 +295,9 @@ func (o *Options) Validate() error {
 		return fmt.Errorf("value for --shard=%d must be between 0 and %d (--total-shards minus 1)", o.Shard, o.TotalShards-1)
 	}
 
-	if o.EnableOTLPExport {
+	// With --config, the OTLP settings may come from the file, which is merged
+	// only after this runs. RunOTLPExport validates them once it is.
+	if o.EnableOTLPExport && o.Config == "" {
 		return o.ValidateOTLP()
 	}
 

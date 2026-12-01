@@ -3,7 +3,7 @@ header:
   schema-version: "1.0.0"
   expiration-date: "2027-10-09T00:00:00.000Z"
   project-url: https://github.com/kubernetes/kube-state-metrics
-  changelog: https://github.com/kubernetes/kube-state-metrics/blob/main/CHANGELOG.md
+  changelog: https://github.com/kubernetes/kube-state-metrics/releases
   license: https://github.com/kubernetes/kube-state-metrics/blob/main/LICENSE
 project-lifecycle:
   status: active

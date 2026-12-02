@@ -16,8 +16,6 @@ limitations under the License.
 
 package store
 
-// TODO: Does this file need to be renamed to not be compiled in production?
-
 import (
 	"fmt"
 	"regexp"

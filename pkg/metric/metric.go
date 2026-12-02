@@ -21,21 +21,6 @@ import (
 	"fmt"
 	"math"
 	"strconv"
-	"strings"
-	"sync"
-)
-
-const (
-	initialNumBufSize = 24
-)
-
-var (
-	numBufPool = sync.Pool{
-		New: func() any {
-			b := make([]byte, 0, initialNumBufSize)
-			return &b
-		},
-	}
 )
 
 // Type represents the type of the metric. See https://github.com/prometheus/OpenMetrics/blob/v1.0.0/specification/OpenMetrics.md#metric-types.
@@ -66,6 +51,14 @@ type Metric struct {
 }
 
 func (m *Metric) Write(s *bytes.Buffer) {
+	var stack [256]byte
+	s.Write(m.AppendBytes(stack[:0]))
+}
+
+// AppendBytes appends the full Prometheus/OpenMetrics text representation of m
+// (labels, value, and trailing newline) directly to b without intermediate
+// bytes.Buffer or sync.Pool allocations.
+func (m *Metric) AppendBytes(b []byte) []byte {
 	if len(m.LabelKeys) != len(m.LabelValues) {
 		panic(fmt.Sprintf(
 			"expected labelKeys %q to be of same length as labelValues %q",
@@ -73,69 +66,122 @@ func (m *Metric) Write(s *bytes.Buffer) {
 		))
 	}
 
-	labelsToString(s, m.LabelKeys, m.LabelValues)
-	s.WriteByte(' ')
-	writeFloat(s, m.Value)
-	s.WriteByte('\n')
-}
-
-func labelsToString(m *bytes.Buffer, keys, values []string) {
-	if len(keys) > 0 {
-		var separator byte = '{'
-
-		for i := range keys {
-			m.WriteByte(separator)
-			m.WriteString(keys[i])
-			m.WriteString("=\"")
-			escapeString(m, values[i])
-			m.WriteByte('"')
-			separator = ','
-		}
-
-		m.WriteByte('}')
+	if len(m.LabelKeys) > 0 {
+		b = append(b, '{')
+		b = AppendPrefixLabels(b, m.LabelKeys, m.LabelValues)
+		b = append(b, '}')
 	}
+	b = append(b, ' ')
+	b = appendFloat(b, m.Value)
+	return append(b, '\n')
 }
 
-var (
-	escapeWithDoubleQuote = strings.NewReplacer("\\", `\\`, "\n", `\n`, "\"", `\"`)
-)
+// AppendPrefixLabels appends comma-separated key="escaped_value" pairs for
+// keys and values without enclosing braces.
+func AppendPrefixLabels(b []byte, keys, values []string) []byte {
+	if len(keys) != len(values) {
+		panic(fmt.Sprintf(
+			"expected labelKeys %q to be of same length as labelValues %q",
+			keys, values,
+		))
+	}
+	for i := range keys {
+		if i > 0 {
+			b = append(b, ',')
+		}
+		b = append(b, keys[i]...)
+		b = append(b, '=', '"')
+		b = appendEscapedString(b, values[i])
+		b = append(b, '"')
+	}
+	return b
+}
 
-// escapeString replaces '\' by '\\', new line character by '\n', and '"' by
-// '\"'.
+// AppendTailFrom appends the suffix of m starting after prefixCount leading
+// labels, including any remaining labels (with a leading comma when
+// prefixCount > 0 or an opening brace when prefixCount == 0), closing brace
+// (when len(m.LabelKeys) > 0), space, value, and newline.
+func (m *Metric) AppendTailFrom(b []byte, prefixCount int) []byte {
+	if len(m.LabelKeys) != len(m.LabelValues) {
+		panic(fmt.Sprintf(
+			"expected labelKeys %q to be of same length as labelValues %q",
+			m.LabelKeys, m.LabelValues,
+		))
+	}
+	if prefixCount < 0 || prefixCount > len(m.LabelKeys) {
+		panic(fmt.Sprintf(
+			"prefixCount %d out of range for %d labels",
+			prefixCount, len(m.LabelKeys),
+		))
+	}
+
+	switch {
+	case len(m.LabelKeys) > prefixCount:
+		for i := prefixCount; i < len(m.LabelKeys); i++ {
+			if i == 0 {
+				b = append(b, '{')
+			} else {
+				b = append(b, ',')
+			}
+			b = append(b, m.LabelKeys[i]...)
+			b = append(b, '=', '"')
+			b = appendEscapedString(b, m.LabelValues[i])
+			b = append(b, '"')
+		}
+		b = append(b, '}', ' ')
+	case prefixCount > 0:
+		b = append(b, '}', ' ')
+	default:
+		b = append(b, ' ')
+	}
+
+	b = appendFloat(b, m.Value)
+	return append(b, '\n')
+}
+
+// appendEscapedString replaces '\' by '\\', new line character by '\n', and '"'
+// by '\"' while avoiding allocations when no characters require escaping.
 // Taken from github.com/prometheus/common/expfmt/text_create.go.
-func escapeString(m *bytes.Buffer, v string) {
+func appendEscapedString(b []byte, v string) []byte {
+	start := 0
 	for i := 0; i < len(v); i++ {
-		c := v[i]
-		if c == '\\' || c == '\n' || c == '"' {
-			escapeWithDoubleQuote.WriteString(m, v)
-			return
+		var esc string
+		switch v[i] {
+		case '\\':
+			esc = `\\`
+		case '\n':
+			esc = `\n`
+		case '"':
+			esc = `\"`
+		default:
+			continue
 		}
+		b = append(b, v[start:i]...)
+		b = append(b, esc...)
+		start = i + 1
 	}
-	m.WriteString(v)
+	return append(b, v[start:]...)
 }
 
-// writeFloat is equivalent to fmt.Fprint with a float64 argument but hardcodes
+// appendFloat is equivalent to fmt.Fprint with a float64 argument but hardcodes
 // a few common cases for increased efficiency. For non-hardcoded cases, it uses
-// strconv.AppendFloat to avoid allocations, similar to writeInt.
+// strconv.AppendFloat directly into b to avoid allocations.
 // Taken from github.com/prometheus/common/expfmt/text_create.go.
-func writeFloat(w *bytes.Buffer, f float64) {
+func appendFloat(b []byte, f float64) []byte {
 	switch {
 	case f == 1:
-		w.WriteByte('1')
+		return append(b, '1')
 	case f == 0:
-		w.WriteByte('0')
+		return append(b, '0')
 	case f == -1:
-		w.WriteString("-1")
+		return append(b, '-', '1')
 	case math.IsNaN(f):
-		w.WriteString("NaN")
+		return append(b, 'N', 'a', 'N')
 	case math.IsInf(f, +1):
-		w.WriteString("+Inf")
+		return append(b, '+', 'I', 'n', 'f')
 	case math.IsInf(f, -1):
-		w.WriteString("-Inf")
+		return append(b, '-', 'I', 'n', 'f')
 	default:
-		bp := numBufPool.Get().(*[]byte)
-		*bp = strconv.AppendFloat((*bp)[:0], f, 'g', -1, 64)
-		w.Write(*bp)
-		numBufPool.Put(bp)
+		return strconv.AppendFloat(b, f, 'g', -1, 64)
 	}
 }

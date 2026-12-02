@@ -18,6 +18,7 @@ package metric
 
 import (
 	"bytes"
+	"math"
 	"strings"
 	"testing"
 )
@@ -40,6 +41,99 @@ func TestFamilyString(t *testing.T) {
 	if got != expected {
 		t.Fatalf("expected %v but got %v", expected, got)
 	}
+}
+
+func TestMetricAppendBytesAndPrefixTailParity(t *testing.T) {
+	cases := []struct {
+		name   string
+		metric Metric
+		want   string
+	}{
+		{
+			name:   "no labels",
+			metric: Metric{Value: 1},
+			want:   " 1\n",
+		},
+		{
+			name:   "zero and negative zero",
+			metric: Metric{Value: math.Copysign(0, -1)},
+			want:   " 0\n",
+		},
+		{
+			name:   "negative one",
+			metric: Metric{LabelKeys: []string{"k"}, LabelValues: []string{"v"}, Value: -1},
+			want:   "{k=\"v\"} -1\n",
+		},
+		{
+			name:   "special floats NaN",
+			metric: Metric{LabelKeys: []string{"a", "b"}, LabelValues: []string{"1", "2"}, Value: math.NaN()},
+			want:   "{a=\"1\",b=\"2\"} NaN\n",
+		},
+		{
+			name:   "special floats +Inf",
+			metric: Metric{LabelKeys: []string{"a"}, LabelValues: []string{"1"}, Value: math.Inf(1)},
+			want:   "{a=\"1\"} +Inf\n",
+		},
+		{
+			name:   "special floats -Inf",
+			metric: Metric{LabelKeys: []string{"a"}, LabelValues: []string{"1"}, Value: math.Inf(-1)},
+			want:   "{a=\"1\"} -Inf\n",
+		},
+		{
+			name: "escaped characters in prefix and tail",
+			metric: Metric{
+				LabelKeys:   []string{"namespace", "pod", "msg"},
+				LabelValues: []string{`ns\"1`, "line1\nline2", `path\\to\"file` + "\nend"},
+				Value:       35.7,
+			},
+			want: `{namespace="ns\\\"1",pod="line1\nline2",msg="path\\\\to\\\"file\nend"} 35.7` + "\n",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			tc.metric.Write(&buf)
+			if got := buf.String(); got != tc.want {
+				t.Fatalf("Write() = %q, want %q", got, tc.want)
+			}
+			if got := string(tc.metric.AppendBytes(nil)); got != tc.want {
+				t.Fatalf("AppendBytes() = %q, want %q", got, tc.want)
+			}
+			for prefixCount := 0; prefixCount <= len(tc.metric.LabelKeys); prefixCount++ {
+				var assembled []byte
+				if prefixCount > 0 {
+					assembled = append(assembled, '{')
+					assembled = AppendPrefixLabels(assembled, tc.metric.LabelKeys[:prefixCount], tc.metric.LabelValues[:prefixCount])
+				}
+				assembled = tc.metric.AppendTailFrom(assembled, prefixCount)
+				if got := string(assembled); got != tc.want {
+					t.Fatalf("prefixCount=%d assembled = %q, want %q", prefixCount, got, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func TestMetricAppendPanicsOnInvalidInput(t *testing.T) {
+	mismatched := Metric{LabelKeys: []string{"a", "b"}, LabelValues: []string{"1"}}
+	assertPanics := func(name string, fn func()) {
+		t.Helper()
+		defer func() {
+			if recover() == nil {
+				t.Fatalf("%s: expected panic, got none", name)
+			}
+		}()
+		fn()
+	}
+
+	assertPanics("AppendBytes mismatched", func() { _ = mismatched.AppendBytes(nil) })
+	assertPanics("AppendPrefixLabels mismatched", func() { _ = AppendPrefixLabels(nil, mismatched.LabelKeys, mismatched.LabelValues) })
+	assertPanics("AppendTailFrom mismatched", func() { _ = mismatched.AppendTailFrom(nil, 1) })
+
+	valid := Metric{LabelKeys: []string{"a"}, LabelValues: []string{"1"}, Value: 1}
+	assertPanics("AppendTailFrom negative prefixCount", func() { _ = valid.AppendTailFrom(nil, -1) })
+	assertPanics("AppendTailFrom oversized prefixCount", func() { _ = valid.AppendTailFrom(nil, 2) })
 }
 
 func BenchmarkMetricWrite(b *testing.B) {

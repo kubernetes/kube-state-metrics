@@ -17,6 +17,7 @@ limitations under the License.
 package metricsstore
 
 import (
+	"encoding/binary"
 	"fmt"
 	"io"
 	"strings"
@@ -30,7 +31,18 @@ import (
 const (
 	helpPrefix = "# HELP "
 	typePrefix = "# TYPE "
+
+	writeBatchCap  = 64 * 1024
+	maxWriteBufCap = 256 * 1024
+	maxSnapshotCap = 256 * 1024
 )
+
+type objCursor struct {
+	blob        []byte
+	pos         int
+	prefixStart int
+	prefixEnd   int
+}
 
 var (
 	infoTypeString     = string(metric.Info)
@@ -47,13 +59,22 @@ var (
 		},
 	}
 
-	// snapshotPool recycles the per-scrape slice WriteAll collects each
+	// snapshotPool recycles the per-scrape cursor slice WriteAll collects each
 	// store's rendered objects into, so a large store does not allocate a
 	// fresh slice of that size on every scrape.
 	snapshotPool = sync.Pool{
 		New: func() any {
-			s := make([][][]byte, 0, 1024)
+			s := make([]objCursor, 0, 1024)
 			return &s
+		},
+	}
+
+	// writeBufPool recycles the 64 KiB expansion scratch buffer used by WriteAll
+	// to reconstruct prefix-factored metric lines and batch downstream writes.
+	writeBufPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, 0, writeBatchCap+4096)
+			return &b
 		},
 	}
 )
@@ -81,6 +102,34 @@ func NewMetricsWriter(resourceName string, stores ...*MetricsStore) *MetricsWrit
 	}
 }
 
+//go:noinline
+func decodeUvarintSlow(b []byte, pos int) (int, int) {
+	v, n := binary.Uvarint(b[pos:])
+	return int(v), n //nolint:gosec // G115: values were encoded from valid in-memory lengths and indices.
+}
+
+func decodeUvarintLen(b []byte, pos int) (int, int) {
+	if v := b[pos]; v < 0x80 {
+		return int(v), 1
+	}
+	return decodeUvarintSlow(b, pos)
+}
+
+// flushExactBatches writes full writeBatchCap chunks so downstream 64 KiB
+// bufio.Writer / ctxWriter pipelines pass each chunk straight through in a
+// single write without splitting oversized buffers into a full chunk plus a
+// tiny tail.
+func flushExactBatches(w io.Writer, out []byte) ([]byte, error) {
+	for len(out) >= writeBatchCap {
+		if _, err := w.Write(out[:writeBatchCap]); err != nil {
+			return out[:0], err
+		}
+		rem := copy(out, out[writeBatchCap:])
+		out = out[:rem]
+	}
+	return out, nil
+}
+
 // WriteAll writes out metrics from the underlying stores to the given writer.
 //
 // WriteAll writes metrics so that the ones with the same name
@@ -91,22 +140,29 @@ func (m MetricsWriter) WriteAll(w io.Writer) error {
 	}
 
 	// Snapshot every store once: the output is walked once per family, and a
-	// flat slice is far cheaper to re-scan than a sync.Map. It also keeps a
-	// scrape self-consistent. The rendered byte slices are immutable.
-	snapshot := snapshotPool.Get().(*[][][]byte)
+	// flat cursor slice is far cheaper to re-scan than a sharded map. It also
+	// keeps a scrape self-consistent. The rendered byte blobs are immutable.
+	total := 0
+	for _, s := range m.stores {
+		total += s.metrics.Len()
+	}
+
+	snapshot := snapshotPool.Get().(*[]objCursor)
 	objects := (*snapshot)[:0]
+	if cap(objects) < total {
+		objects = make([]objCursor, 0, total)
+	}
 	defer func() {
 		// Drop the references so pooled slices do not keep deleted objects'
-		// rendered bytes alive.
+		// rendered blobs alive.
 		clear(objects)
-		*snapshot = objects[:0]
-		snapshotPool.Put(snapshot)
+		if cap(objects) <= maxSnapshotCap {
+			*snapshot = objects[:0]
+			snapshotPool.Put(snapshot)
+		}
 	}()
 	for _, s := range m.stores {
-		s.metrics.Range(func(_ any, value any) bool {
-			objects = append(objects, value.([][]byte))
-			return true
-		})
+		objects = s.metrics.appendCursors(objects)
 	}
 
 	// Headers describe the families written below, so nothing is written
@@ -116,35 +172,101 @@ func (m MetricsWriter) WriteAll(w io.Writer) error {
 		return nil
 	}
 
+	wbp := writeBufPool.Get().(*[]byte)
+	out := (*wbp)[:0]
+	defer func() {
+		if cap(out) <= maxWriteBufCap {
+			*wbp = out[:0]
+			writeBufPool.Put(wbp)
+		}
+	}()
+
 	for i, help := range m.stores[0].headers {
 		// SanitizeHeaders blanks duplicate headers to preserve header/family
 		// index alignment. An empty header means suppress the header text but
 		// still emit the metric family bytes at this index.
 		if help != "" {
-			// Avoid allocating a new string if the header lacks a trailing newline:
-			// check once and emit "\n" as a second write if needed.
-			needsNewline := help[len(help)-1] != '\n'
-			if _, err := io.WriteString(w, help); err != nil {
-				return fmt.Errorf("failed to write help text: %w", err)
+			out = append(out, help...)
+			if help[len(help)-1] != '\n' {
+				out = append(out, '\n')
 			}
-			if needsNewline {
-				if _, err := io.WriteString(w, "\n"); err != nil {
+			if len(out) >= writeBatchCap {
+				var err error
+				out, err = flushExactBatches(w, out)
+				if err != nil {
 					return fmt.Errorf("failed to write help text: %w", err)
 				}
 			}
 		}
 
-		for _, families := range objects {
-			family := families[i]
-			// Families with no metrics render to nothing. Skipping them saves
-			// a call through the (possibly gzip-wrapped) response writer per
-			// object, which adds up for families most objects do not have.
-			if len(family) == 0 {
+		for idx := range objects {
+			c := &objects[idx]
+			blob := c.blob
+			pos := c.pos
+			if pos >= len(blob) {
 				continue
 			}
-			if _, err := w.Write(family); err != nil {
-				return fmt.Errorf("failed to write metrics family: %w", err)
+			famIdx, n := decodeUvarintLen(blob, pos)
+			if famIdx != i {
+				continue
 			}
+			pos += n
+
+			if c.prefixStart == c.prefixEnd {
+				rawLen, n2 := decodeUvarintLen(blob, pos)
+				pos += n2
+				end := pos + rawLen
+				out = append(out, blob[pos:end]...)
+				c.pos = end
+			} else {
+				nameLen, n2 := decodeUvarintLen(blob, pos)
+				pos += n2
+				nameEnd := pos + nameLen
+				metricName := blob[pos:nameEnd]
+				pos = nameEnd
+
+				numMetrics, n3 := decodeUvarintLen(blob, pos)
+				pos += n3
+
+				prefix := blob[c.prefixStart:c.prefixEnd]
+				fixedLen := len(metricName) + 1 + len(prefix)
+				for range numMetrics {
+					tailLen, n4 := decodeUvarintLen(blob, pos)
+					pos += n4
+					tailEnd := pos + tailLen
+					need := fixedLen + tailLen
+					cur := len(out)
+					if cap(out)-cur >= need {
+						out = out[:cur+need]
+						cur += copy(out[cur:], metricName)
+						out[cur] = '{'
+						cur++
+						cur += copy(out[cur:], prefix)
+						copy(out[cur:], blob[pos:tailEnd])
+					} else {
+						out = append(out, metricName...)
+						out = append(out, '{')
+						out = append(out, prefix...)
+						out = append(out, blob[pos:tailEnd]...)
+					}
+					pos = tailEnd
+				}
+				c.pos = pos
+			}
+
+			if len(out) >= writeBatchCap {
+				var err error
+				out, err = flushExactBatches(w, out)
+				if err != nil {
+					return fmt.Errorf("failed to write metrics family: %w", err)
+				}
+			}
+		}
+	}
+
+	if len(out) > 0 {
+		if _, err := w.Write(out); err != nil {
+			return fmt.Errorf("failed to write metrics family: %w", err)
 		}
 	}
 	return nil

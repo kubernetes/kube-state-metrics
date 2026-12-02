@@ -101,3 +101,21 @@ func BenchmarkWatchListSync(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkReplaceRelistUnchanged measures a relist of unchanged objects with
+// numeric ResourceVersions into an already-populated store.
+func BenchmarkReplaceRelistUnchanged(b *testing.B) {
+	b.ReportAllocs()
+	store, list := benchSyncStore(10000)
+	for i, o := range list {
+		o.(*v1.Service).ResourceVersion = fmt.Sprintf("%d", i+1)
+	}
+	if err := store.Replace(list, "10000"); err != nil {
+		b.Fatal(err)
+	}
+	for b.Loop() {
+		if err := store.Replace(list, "10000"); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

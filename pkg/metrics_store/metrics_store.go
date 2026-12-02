@@ -17,8 +17,11 @@ limitations under the License.
 package metricsstore
 
 import (
+	"encoding/binary"
+	"math"
 	"runtime"
 	"sync"
+	"sync/atomic"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
@@ -30,14 +33,284 @@ import (
 
 var _ cache.TransformingStore = &MetricsStore{}
 
+const numMetricShards = 64
+
+type storeEntry struct {
+	blob  []byte
+	rv    uint64
+	gen   uint32
+	hasRV bool
+}
+
+type shardEntry struct {
+	uid types.UID
+	storeEntry
+}
+
+type metricsShard struct {
+	mu      sync.RWMutex
+	entries []shardEntry
+	index   map[types.UID]int
+}
+
+// shardedMetricsMap stores per-object compact metric blobs partitioned across
+// fixed shards. Each shard keeps a dense entry slice paired with a UID->index
+// lookup map: typed slice elements avoid sync.Map's per-entry interface boxing
+// and pointer chasing, give WriteAll fast deterministic linear scans, allow
+// in-place generation updates during Replace, and preserve pointer sharing
+// across cloned MetricsStores.
+type shardedMetricsMap struct {
+	shards [numMetricShards]metricsShard
+	count  atomic.Int64
+}
+
+func newShardedMetricsMap() *shardedMetricsMap {
+	return &shardedMetricsMap{}
+}
+
+func shardIndex(uid types.UID) uint32 {
+	const (
+		offset32 = 2166136261
+		prime32  = 16777619
+	)
+	h := uint32(offset32)
+	for i := 0; i < len(uid); i++ {
+		h ^= uint32(uid[i])
+		h *= prime32
+	}
+	return h & (numMetricShards - 1)
+}
+
+func (sm *shardedMetricsMap) Len() int {
+	n := sm.count.Load()
+	if n <= 0 {
+		return 0
+	}
+	return int(n)
+}
+
+func (sm *shardedMetricsMap) loadEntry(uid types.UID) (storeEntry, bool) {
+	sh := &sm.shards[shardIndex(uid)]
+	sh.mu.RLock()
+	var e storeEntry
+	var ok bool
+	if sh.index != nil {
+		var idx int
+		if idx, ok = sh.index[uid]; ok {
+			e = sh.entries[idx].storeEntry
+		}
+	}
+	sh.mu.RUnlock()
+	return e, ok
+}
+
+// Load implements the subset of sync.Map.Load used by unit tests.
+func (sm *shardedMetricsMap) Load(uid types.UID) ([]byte, bool) {
+	e, ok := sm.loadEntry(uid)
+	return e.blob, ok
+}
+
+func (sm *shardedMetricsMap) store(uid types.UID, e storeEntry) {
+	sh := &sm.shards[shardIndex(uid)]
+	sh.mu.Lock()
+	if sh.index == nil {
+		sh.index = make(map[types.UID]int)
+	}
+	idx, existed := sh.index[uid]
+	if existed {
+		sh.entries[idx].storeEntry = e
+	} else {
+		sh.index[uid] = len(sh.entries)
+		sh.entries = append(sh.entries, shardEntry{uid: uid, storeEntry: e})
+	}
+	sh.mu.Unlock()
+	if !existed {
+		sm.count.Add(1)
+	}
+}
+
+func (sm *shardedMetricsMap) deleteUID(uid types.UID) bool {
+	sh := &sm.shards[shardIndex(uid)]
+	sh.mu.Lock()
+	if sh.index == nil {
+		sh.mu.Unlock()
+		return false
+	}
+	idx, existed := sh.index[uid]
+	if existed {
+		last := len(sh.entries) - 1
+		if idx != last {
+			moved := sh.entries[last]
+			sh.entries[idx] = moved
+			sh.index[moved.uid] = idx
+		}
+		sh.entries[last] = shardEntry{}
+		sh.entries = sh.entries[:last]
+		delete(sh.index, uid)
+		if len(sh.entries) == 0 && cap(sh.entries) > 64 {
+			sh.entries = nil
+			sh.index = nil
+		}
+	}
+	sh.mu.Unlock()
+	if existed {
+		sm.count.Add(-1)
+	}
+	return existed
+}
+
+func (sm *shardedMetricsMap) markIfExists(uid types.UID, gen uint32) bool {
+	sh := &sm.shards[shardIndex(uid)]
+	sh.mu.Lock()
+	if sh.index == nil {
+		sh.mu.Unlock()
+		return false
+	}
+	idx, ok := sh.index[uid]
+	if !ok {
+		sh.mu.Unlock()
+		return false
+	}
+	e := &sh.entries[idx]
+	newlyMarked := e.gen != gen
+	if newlyMarked {
+		e.gen = gen
+	}
+	sh.mu.Unlock()
+	return newlyMarked
+}
+
+func (sm *shardedMetricsMap) markGenIfEqual(uid types.UID, fromGen, toGen uint32) {
+	sh := &sm.shards[shardIndex(uid)]
+	sh.mu.Lock()
+	if sh.index != nil {
+		if idx, ok := sh.index[uid]; ok && sh.entries[idx].gen == fromGen {
+			sh.entries[idx].gen = toGen
+		}
+	}
+	sh.mu.Unlock()
+}
+
+func (sm *shardedMetricsMap) sweepNotGen(gen uint32) {
+	var deleted int64
+	for i := range sm.shards {
+		sh := &sm.shards[i]
+		sh.mu.Lock()
+		write := 0
+		for read := range sh.entries {
+			e := sh.entries[read]
+			if e.gen != gen {
+				delete(sh.index, e.uid)
+				deleted++
+				continue
+			}
+			if write != read {
+				sh.entries[write] = e
+				sh.index[e.uid] = write
+			}
+			write++
+		}
+		if write < len(sh.entries) {
+			clear(sh.entries[write:])
+			sh.entries = sh.entries[:write]
+			switch {
+			case write == 0 && cap(sh.entries) > 64:
+				sh.entries = nil
+				sh.index = nil
+			case cap(sh.entries) > 64 && write*4 < cap(sh.entries):
+				shrunk := make([]shardEntry, write)
+				copy(shrunk, sh.entries)
+				sh.entries = shrunk
+			}
+		}
+		sh.mu.Unlock()
+	}
+	if deleted > 0 {
+		sm.count.Add(-deleted)
+	}
+}
+
+func (sm *shardedMetricsMap) resetGen() {
+	for i := range sm.shards {
+		sh := &sm.shards[i]
+		sh.mu.Lock()
+		for j := range sh.entries {
+			sh.entries[j].gen = 0
+		}
+		sh.mu.Unlock()
+	}
+}
+
+func (sm *shardedMetricsMap) appendCursors(dst []objCursor) []objCursor {
+	for i := range sm.shards {
+		sh := &sm.shards[i]
+		sh.mu.RLock()
+		for j := range sh.entries {
+			blob := sh.entries[j].blob
+			var c objCursor
+			if len(blob) > 0 {
+				prefixLen, off := decodeUvarintLen(blob, 0)
+				prefixEnd := off + prefixLen
+				c = objCursor{
+					blob:        blob,
+					pos:         prefixEnd,
+					prefixStart: off,
+					prefixEnd:   prefixEnd,
+				}
+			}
+			dst = append(dst, c)
+		}
+		sh.mu.RUnlock()
+	}
+	return dst
+}
+
+// Range implements the subset of sync.Map.Range used by unit tests.
+func (sm *shardedMetricsMap) Range(fn func(key, value any) bool) {
+	for i := range sm.shards {
+		sh := &sm.shards[i]
+		sh.mu.RLock()
+		for j := range sh.entries {
+			if !fn(sh.entries[j].uid, sh.entries[j].blob) {
+				sh.mu.RUnlock()
+				return
+			}
+		}
+		sh.mu.RUnlock()
+	}
+}
+
+// parseNumericRV parses canonical base-10 uint64 Kubernetes ResourceVersions
+// (such as etcd revisions) without allocating. Empty, non-numeric, or
+// leading-zero strings return ok=false so they are never deduplicated.
+func parseNumericRV(rv string) (uint64, bool) {
+	if len(rv) == 0 || len(rv) > 20 || (len(rv) > 1 && rv[0] == '0') {
+		return 0, false
+	}
+	var v uint64
+	for i := 0; i < len(rv); i++ {
+		c := rv[i]
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		d := uint64(c - '0')
+		if v > (math.MaxUint64-d)/10 {
+			return 0, false
+		}
+		v = v*10 + d
+	}
+	return v, true
+}
+
 // MetricsStore implements the k8s.io/client-go/tools/cache.Store
 // interface. Instead of storing entire Kubernetes objects, it stores metrics
 // generated based on those objects.
 type MetricsStore struct {
-	// metrics points to a sync.Map indexed by Kubernetes object id, containing a slice of
-	// metric families, containing a slice of metrics. It's a pointer so cloned stores can
-	// safely share the same backing storage without copying or mutating it.
-	metrics *sync.Map
+	// metrics points to a sharded map indexed by Kubernetes object id, containing
+	// a compact prefix-factored encoded byte blob of non-empty metric families.
+	// It's a pointer so cloned stores can safely share the same backing storage
+	// without copying or mutating it.
+	metrics *shardedMetricsMap
 
 	// lastResourceVersion points to a string containing the last resource version seen.
 	// It's a pointer so cloned stores can safely share the same resource version.
@@ -64,6 +337,9 @@ type MetricsStore struct {
 	// so it needs no synchronization.
 	objectLimit int64
 	objectCount int64
+	// replaceGen tracks the active Replace generation on the reflector goroutine
+	// so unlisted entries can be swept without allocating a listed UID map.
+	replaceGen uint32
 	// onObjectDropped is called for every add or update of an object that is
 	// not stored because objectLimit was reached.
 	onObjectDropped func()
@@ -94,7 +370,7 @@ func NewMetricsStore(headers []string, generateFunc func(any) []metric.FamilyInt
 		headersOpenMetrics:    headersOpenMetrics,
 		headersTextPlain:      headersTextPlain,
 		metricNames:           metricNames,
-		metrics:               &sync.Map{},
+		metrics:               newShardedMetricsMap(),
 		lastResourceVersion:   &rv,
 		lastResourceVersionMu: &sync.RWMutex{},
 	}
@@ -129,10 +405,22 @@ func precomputeHeaders(headers []string) (headersOpenMetrics, headersTextPlain, 
 func (s *MetricsStore) Add(obj any) error {
 	// Objects rendered by Transformer are only expected in Replace at the end
 	// of a WatchList initial sync, which stores them itself; this keeps Add
-	// working should a reflector hand one over directly. WatchList is disabled
-	// when --object-limit is set, so no per-object bookkeeping is skipped here.
+	// working should a reflector hand one over directly.
 	if r, ok := obj.(*renderedObject); ok {
-		s.metrics.Store(r.uid, r.wait())
+		if r.reused {
+			if existing, exists := s.metrics.loadEntry(r.uid); exists && existing.hasRV && existing.rv == r.rv {
+				return nil
+			}
+		}
+		if !s.admit(r.uid) {
+			return nil
+		}
+		s.metrics.store(r.uid, storeEntry{
+			blob:  r.wait(),
+			rv:    r.rv,
+			hasRV: r.hasRV,
+			gen:   s.replaceGen,
+		})
 		return nil
 	}
 
@@ -141,18 +429,38 @@ func (s *MetricsStore) Add(obj any) error {
 		return err
 	}
 
-	s.setLastResourceVersion(o.GetResourceVersion())
+	rvStr := o.GetResourceVersion()
+	s.setLastResourceVersion(rvStr)
 
-	// The object limit has to be enforced here and not only on List: objects
-	// created after the initial List, and updates to objects the List dropped,
-	// arrive through the watch.
-	if !s.admit(o.GetUID()) {
+	uid := o.GetUID()
+	rv, hasRV := parseNumericRV(rvStr)
+
+	existing, exists := s.metrics.loadEntry(uid)
+	if !exists {
+		// The object limit has to be enforced here and not only on List: objects
+		// created after the initial List, and updates to objects the List dropped,
+		// arrive through the watch.
+		if s.objectLimit > 0 {
+			if s.objectCount >= s.objectLimit {
+				if s.onObjectDropped != nil {
+					s.onObjectDropped()
+				}
+				return nil
+			}
+			s.objectCount++
+		}
+	} else if hasRV && existing.hasRV && existing.rv == rv {
 		return nil
 	}
 
 	families := s.generateMetricsFunc(obj)
 
-	s.metrics.Store(o.GetUID(), renderFamilies(families))
+	s.metrics.store(uid, storeEntry{
+		blob:  renderFamilies(families),
+		rv:    rv,
+		hasRV: hasRV,
+		gen:   s.replaceGen,
+	})
 
 	return nil
 }
@@ -164,7 +472,7 @@ func (s *MetricsStore) admit(uid types.UID) bool {
 	if s.objectLimit <= 0 {
 		return true
 	}
-	if _, exists := s.metrics.Load(uid); exists {
+	if _, exists := s.metrics.loadEntry(uid); exists {
 		return true
 	}
 	if s.objectCount >= s.objectLimit {
@@ -197,53 +505,180 @@ type byteAppender interface {
 	SizeHint() int
 }
 
-// renderFamilies renders every family of an object into one contiguous buffer
-// and returns per-family views into it. One allocation per object beats one per
-// family, both for allocation count and for the size-class rounding that a few
-// dozen small slices would otherwise waste.
-func renderFamilies(families []metric.FamilyInterface) [][]byte {
-	familyStrings := make([][]byte, len(families))
-	ends := make([]int, len(families))
+const maxRenderScratchCap = 1 << 20
 
-	// Size the shared buffer from the families themselves, so appending does not
-	// grow it geometrically and overshoot; the result is retained for the
-	// lifetime of the object, so slack is memory we would never reclaim.
-	hint := 0
+type renderScratch struct {
+	prefix []byte
+	tail   []byte
+	body   []byte
+}
+
+var renderBufPool = sync.Pool{
+	New: func() any {
+		return &renderScratch{
+			prefix: make([]byte, 0, 512),
+			tail:   make([]byte, 0, 512),
+			body:   make([]byte, 0, 4096),
+		}
+	},
+}
+
+func appendUvarintLen(b []byte, n int) []byte {
+	if n < 0x80 {
+		return append(b, byte(n)) //nolint:gosec // G115: callers pass non-negative lengths and indices (< 0x80).
+	}
+	return binary.AppendUvarint(b, uint64(n)) //nolint:gosec // G115: callers pass non-negative lengths and indices.
+}
+
+func unwrapFamily(f metric.FamilyInterface) (*metric.Family, bool) {
+	switch v := f.(type) {
+	case *metric.Family:
+		return v, true
+	case metric.Family:
+		return &v, true
+	default:
+		return nil, false
+	}
+}
+
+// commonLabelPrefix inspects all metrics across families and computes the
+// longest shared leading (key, value) label prefix when every family is a
+// concrete metric.Family and all label slices are well-formed.
+func commonLabelPrefix(families []metric.FamilyInterface) (refKeys, refVals []string, prefixCount, totalMetrics int, ok bool) {
+	prefixCount = -1
 	for _, f := range families {
-		if a, ok := f.(byteAppender); ok {
-			hint += a.SizeHint()
+		fam, isConcrete := unwrapFamily(f)
+		if !isConcrete {
+			return nil, nil, 0, 0, false
+		}
+		if fam == nil || len(fam.Metrics) == 0 {
+			continue
+		}
+		totalMetrics += len(fam.Metrics)
+		for _, m := range fam.Metrics {
+			if len(m.LabelKeys) != len(m.LabelValues) {
+				// Let AppendBytes trigger the standard panic with exact message.
+				return nil, nil, 0, 0, false
+			}
+			if prefixCount < 0 {
+				prefixCount = len(m.LabelKeys)
+				refKeys = m.LabelKeys
+				refVals = m.LabelValues
+				if prefixCount == 0 {
+					return nil, nil, 0, totalMetrics, false
+				}
+				continue
+			}
+			if len(m.LabelKeys) < prefixCount {
+				prefixCount = len(m.LabelKeys)
+			}
+			for j := 0; j < prefixCount; j++ {
+				if m.LabelKeys[j] != refKeys[j] || m.LabelValues[j] != refVals[j] {
+					prefixCount = j
+					break
+				}
+			}
+			if prefixCount == 0 {
+				return nil, nil, 0, totalMetrics, false
+			}
 		}
 	}
+	return refKeys, refVals, prefixCount, totalMetrics, true
+}
 
-	buf := make([]byte, 0, hint)
+func encodePrefixFactoredBlob(sc *renderScratch, families []metric.FamilyInterface, prefixKeys, prefixVals []string) []byte {
+	prefixCount := len(prefixKeys)
+	sc.prefix = metric.AppendPrefixLabels(sc.prefix[:0], prefixKeys, prefixVals)
+	b := appendUvarintLen(sc.body[:0], len(sc.prefix))
+	b = append(b, sc.prefix...)
+
 	for i, f := range families {
-		if a, ok := f.(byteAppender); ok {
-			buf = a.AppendBytes(buf)
-		} else {
-			buf = append(buf, f.ByteSlice()...)
+		fam, _ := unwrapFamily(f)
+		if fam == nil || len(fam.Metrics) == 0 {
+			continue
 		}
-		ends[i] = len(buf)
+		b = appendUvarintLen(b, i)
+		b = appendUvarintLen(b, len(fam.Name))
+		b = append(b, fam.Name...)
+		b = appendUvarintLen(b, len(fam.Metrics))
+		for _, m := range fam.Metrics {
+			tail := m.AppendTailFrom(sc.tail[:0], prefixCount)
+			sc.tail = tail
+			b = appendUvarintLen(b, len(tail))
+			b = append(b, tail...)
+		}
+	}
+	sc.body = b
+	out := make([]byte, len(b))
+	copy(out, b)
+	return out
+}
+
+func encodeRawBlob(sc *renderScratch, families []metric.FamilyInterface) []byte {
+	// Raw fallback path (prefixLen == 0): single-metric objects, zero-label
+	// metrics, heterogeneous label keys, or custom FamilyInterface implementations.
+	b := sc.body[:0]
+	b = append(b, 0)
+	hasAny := false
+	for i, f := range families {
+		var famBytes []byte
+		if a, ok := f.(byteAppender); ok {
+			famBytes = a.AppendBytes(sc.tail[:0])
+			sc.tail = famBytes
+		} else {
+			famBytes = f.ByteSlice()
+		}
+		if len(famBytes) == 0 {
+			continue
+		}
+		hasAny = true
+		b = appendUvarintLen(b, i)
+		b = appendUvarintLen(b, len(famBytes))
+		b = append(b, famBytes...)
+	}
+	sc.body = b
+	if !hasAny {
+		return nil
+	}
+	out := make([]byte, len(b))
+	copy(out, b)
+	return out
+}
+
+// renderFamilies renders every non-empty family of an object into a single
+// pointer-free, prefix-factored compact byte blob using pooled scratch buffers.
+// When multiple metrics across an object share leading (key, value) label pairs,
+// the common prefix is formatted and stored once per object and expanded during
+// WriteAll, eliminating per-family slice headers, GC pointers, and repeated
+// label prefixes from steady-state heap and WatchList relist residency.
+func renderFamilies(families []metric.FamilyInterface) []byte {
+	if len(families) == 0 {
+		return nil
 	}
 
-	// SizeHint over-estimates the value length, so trim the remaining slack
-	// rather than retain it for every object in the store.
-	if cap(buf)-len(buf) > len(buf)/8 {
-		buf = append(make([]byte, 0, len(buf)), buf...)
+	refKeys, refVals, prefixCount, totalMetrics, canPrefix := commonLabelPrefix(families)
+	if canPrefix && totalMetrics == 0 {
+		return nil
 	}
 
-	start := 0
-	for i, end := range ends {
-		// Full slice expression: a later append must not write into the next family.
-		familyStrings[i] = buf[start:end:end]
-		start = end
-	}
+	sc := renderBufPool.Get().(*renderScratch)
+	defer func() {
+		if cap(sc.prefix) <= maxRenderScratchCap && cap(sc.tail) <= maxRenderScratchCap && cap(sc.body) <= maxRenderScratchCap {
+			sc.prefix = sc.prefix[:0]
+			sc.tail = sc.tail[:0]
+			sc.body = sc.body[:0]
+			renderBufPool.Put(sc)
+		}
+	}()
 
-	return familyStrings
+	if canPrefix && prefixCount > 0 && totalMetrics >= 2 {
+		return encodePrefixFactoredBlob(sc, families, refKeys[:prefixCount], refVals[:prefixCount])
+	}
+	return encodeRawBlob(sc, families)
 }
 
 // Update updates the existing entry in the MetricsStore.
 func (s *MetricsStore) Update(obj any) error {
-	// TODO: For now, just call Add, in the future one could check if the resource version changed?
 	return s.Add(obj)
 }
 
@@ -257,7 +692,7 @@ func (s *MetricsStore) Delete(obj any) error {
 
 	s.setLastResourceVersion(o.GetResourceVersion())
 
-	if _, loaded := s.metrics.LoadAndDelete(o.GetUID()); loaded && s.objectLimit > 0 {
+	if s.metrics.deleteUID(o.GetUID()) && s.objectLimit > 0 {
 		s.objectCount--
 	}
 
@@ -293,26 +728,34 @@ func (s *MetricsStore) GetByKey(_ string) (item any, exists bool, err error) {
 // object, rather than whatever subset had been re-added so far, and never sees
 // a deleted object next to the objects that were created since.
 func (s *MetricsStore) Replace(list []any, resourceVersion string) error {
-	// listed holds the UIDs of the list, and whether the object was
-	// admitted by this Replace, so that a UID listed twice is counted once.
-	listed := make(map[types.UID]bool, len(list))
+	if s.replaceGen >= math.MaxUint32-1 {
+		s.metrics.resetGen()
+		s.replaceGen = 0
+	}
+	// Two distinct generations separate surviving pre-Replace entries (markGen)
+	// from entries modified or stored during this Replace (storeGen). Only an
+	// entry still at markGen is eligible for the unchanged-RV fast path, so
+	// duplicate UIDs with changing RVs in the same list always render and apply
+	// in strict list order even while earlier entries are still in flight.
+	markGen := s.replaceGen + 1
+	storeGen := s.replaceGen + 2
+	s.replaceGen = storeGen
+	hasExisting := s.metrics.Len() > 0
+
+	var kept int64
 	for _, o := range list {
 		uid, err := objectUID(o)
 		if err != nil {
 			return err
 		}
-		listed[uid] = false
+		if hasExisting && s.metrics.markIfExists(uid, markGen) {
+			kept++
+		}
 	}
 
-	var kept int64
-	s.metrics.Range(func(key, _ any) bool {
-		if _, ok := listed[key.(types.UID)]; ok {
-			kept++
-		} else {
-			s.metrics.Delete(key)
-		}
-		return true
-	})
+	if hasExisting {
+		s.metrics.sweepNotGen(markGen)
+	}
 	// The objects kept are the ones counted against the limit; the upsert
 	// below admits new ones while there is room.
 	if s.objectLimit > 0 {
@@ -329,27 +772,42 @@ func (s *MetricsStore) Replace(list []any, resourceVersion string) error {
 	// objects per worker, so a slow object at the head does not idle them.
 	maxInFlight := 32 * runtime.GOMAXPROCS(0)
 	var inFlight []*renderedObject
+	var pendingAdmitted map[types.UID]struct{}
+	if s.objectLimit > 0 {
+		pendingAdmitted = make(map[types.UID]struct{})
+	}
+	admitOnce := func(uid types.UID) bool {
+		if s.objectLimit <= 0 {
+			return true
+		}
+		// An admitted object is only stored once it is rendered, so
+		// admit cannot tell that it was counted already.
+		if _, alreadyAdmitted := pendingAdmitted[uid]; alreadyAdmitted {
+			return true
+		}
+		if !s.admit(uid) {
+			return false
+		}
+		pendingAdmitted[uid] = struct{}{}
+		return true
+	}
 	storeRendered := func(keep int) {
 		for len(inFlight) > keep {
 			r := inFlight[0]
 			inFlight[0] = nil
 			inFlight = inFlight[1:]
-			s.metrics.Store(r.uid, r.wait())
+			s.metrics.store(r.uid, storeEntry{
+				blob:  r.wait(),
+				rv:    r.rv,
+				hasRV: r.hasRV,
+				gen:   storeGen,
+			})
 		}
 	}
 	for _, o := range list {
-		r, ok := o.(*renderedObject)
-		if !ok {
-			uid, _ := objectUID(o) // checked above
-			// An admitted object is only stored once it is rendered, so
-			// admit cannot tell that it was counted already.
-			if !listed[uid] {
-				if !s.admit(uid) {
-					continue
-				}
-				listed[uid] = true
-			}
-			r = s.renderAsync(uid, o)
+		r := s.prepareReplaceItem(o, hasExisting, markGen, storeGen, admitOnce)
+		if r == nil {
+			continue
 		}
 		inFlight = append(inFlight, r)
 		storeRendered(maxInFlight)
@@ -359,6 +817,48 @@ func (s *MetricsStore) Replace(list []any, resourceVersion string) error {
 	s.setLastResourceVersion(resourceVersion)
 
 	return nil
+}
+
+// prepareReplaceItem returns the renderedObject to enqueue for o during Replace,
+// or nil if o is unchanged in the store or rejected by objectLimit.
+func (s *MetricsStore) prepareReplaceItem(o any, hasExisting bool, markGen, storeGen uint32, admitOnce func(types.UID) bool) *renderedObject {
+	if r, ok := o.(*renderedObject); ok {
+		if hasExisting && s.skipOrMarkStale(r.uid, markGen, storeGen, r.rv, r.reused && r.hasRV) {
+			return nil
+		}
+		if !admitOnce(r.uid) {
+			return nil
+		}
+		return r
+	}
+
+	metaObj, _ := meta.Accessor(o) // validated by Replace before sweeping
+	uid := metaObj.GetUID()
+	rv, hasRV := parseNumericRV(metaObj.GetResourceVersion())
+
+	if hasExisting && s.skipOrMarkStale(uid, markGen, storeGen, rv, hasRV) {
+		return nil
+	}
+	if !admitOnce(uid) {
+		return nil
+	}
+	return s.renderAsync(uid, o, rv, hasRV)
+}
+
+// skipOrMarkStale checks whether uid already holds an unmodified markGen entry
+// at rv (returning true to skip re-rendering/rewriting). If uid holds a markGen
+// entry that is being replaced, its generation is moved to storeGen so any
+// later duplicate UID in the same Replace list cannot skip against the stale RV.
+func (s *MetricsStore) skipOrMarkStale(uid types.UID, markGen, storeGen uint32, rv uint64, canReuse bool) bool {
+	existing, exists := s.metrics.loadEntry(uid)
+	if !exists || existing.gen != markGen {
+		return false
+	}
+	if canReuse && existing.hasRV && existing.rv == rv {
+		return true
+	}
+	s.metrics.markGenIfEqual(uid, markGen, storeGen)
+	return false
 }
 
 // Resync implements the Resync method of the store interface.
@@ -377,14 +877,29 @@ func (s *MetricsStore) Resync() error {
 // consistency check (KUBE_WATCHLIST_INCONSISTENCY_DETECTOR) cannot be used with
 // this store.
 //
-// The objects are rendered concurrently, see renderAsync.
+// Unchanged objects during a relist reuse their existing immutable blob without
+// regenerating metrics or duplicating heap memory. New or changed objects are
+// rendered concurrently, see renderAsync.
 func (s *MetricsStore) Transformer() cache.TransformFunc {
 	return func(obj any) (any, error) {
 		o, err := meta.Accessor(obj)
 		if err != nil {
 			return obj, nil
 		}
-		return s.renderAsync(o.GetUID(), obj), nil
+		uid := o.GetUID()
+		rv, hasRV := parseNumericRV(o.GetResourceVersion())
+		if hasRV && s.metrics.Len() > 0 {
+			if existing, exists := s.metrics.loadEntry(uid); exists && existing.hasRV && existing.rv == rv {
+				return &renderedObject{
+					uid:    uid,
+					blob:   existing.blob,
+					rv:     rv,
+					hasRV:  true,
+					reused: true,
+				}, nil
+			}
+		}
+		return s.renderAsync(uid, obj, rv, hasRV), nil
 	}
 }
 
@@ -402,15 +917,19 @@ var renderSlots = make(chan struct{}, runtime.GOMAXPROCS(0))
 //
 // The store's generate function is therefore called concurrently, and must be
 // safe for concurrent use.
-func (s *MetricsStore) renderAsync(uid types.UID, obj any) *renderedObject {
-	r := &renderedObject{uid: uid}
+func (s *MetricsStore) renderAsync(uid types.UID, obj any, rv uint64, hasRV bool) *renderedObject {
+	r := &renderedObject{
+		uid:   uid,
+		rv:    rv,
+		hasRV: hasRV,
+	}
 	renderSlots <- struct{}{}
 	r.wg.Go(func() {
 		// Report a panic as the reflector goroutine the rendering moved
 		// from would have.
 		defer utilruntime.HandleCrash()
 		defer func() { <-renderSlots }()
-		r.families = renderFamilies(s.generateMetricsFunc(obj))
+		r.blob = renderFamilies(s.generateMetricsFunc(obj))
 	})
 	return r
 }
@@ -419,15 +938,18 @@ func (s *MetricsStore) renderAsync(uid types.UID, obj any) *renderedObject {
 // and for a listed object in Replace, while its metrics are rendered.
 type renderedObject struct {
 	uid types.UID
-	wg  sync.WaitGroup
-	// families is set once wg is done.
-	families [][]byte
+	// blob is set once wg is done, or immediately when reused is true.
+	blob   []byte
+	wg     sync.WaitGroup
+	rv     uint64
+	hasRV  bool
+	reused bool
 }
 
-// wait blocks until the object is rendered and returns its families.
-func (r *renderedObject) wait() [][]byte {
+// wait blocks until the object is rendered and returns its compact metric blob.
+func (r *renderedObject) wait() []byte {
 	r.wg.Wait()
-	return r.families
+	return r.blob
 }
 
 // Bookmark implements the Bookmark method of the store interface.

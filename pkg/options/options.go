@@ -85,6 +85,15 @@ type Options struct {
 
 	AutoGoMemlimitRefreshInterval time.Duration `yaml:"auto-gomemlimit-refresh-interval"`
 
+	EnableOTLPExport bool          `yaml:"enable_otlp_export"`
+	OTLPEndpoint     string        `yaml:"otlp_endpoint"`
+	OTLPProtocol     string        `yaml:"otlp_protocol"`
+	OTLPInsecure     bool          `yaml:"otlp_insecure"`
+	OTLPInterval     time.Duration `yaml:"otlp_interval"`
+	OTLPMode         string        `yaml:"otlp_mode"`
+	OTLPURLPath      string        `yaml:"otlp_url_path"`
+	OTLPCompression  string        `yaml:"otlp_compression"`
+
 	Shard                int32 `yaml:"shard"`
 	AutoGoMemlimit       bool  `yaml:"auto-gomemlimit"`
 	CustomResourcesOnly  bool  `yaml:"custom_resources_only"`
@@ -232,7 +241,16 @@ func (o *Options) AddFlags(cmd *cobra.Command) {
 	o.cmd.Flags().DurationVar(&o.ServerWriteTimeout, "server-write-timeout", defaultServerWriteTimeout, "The maximum duration before timing out writes of the response. Align with the scrape interval or timeout of scraping clients..")
 	o.cmd.Flags().DurationVar(&o.ServerIdleTimeout, "server-idle-timeout", defaultServerIdleTimeout, "The maximum amount of time to wait for the next request when keep-alives are enabled. Align with the idletimeout of your scrape clients.")
 	o.cmd.Flags().DurationVar(&o.ServerReadHeaderTimeout, "server-read-header-timeout", defaultServerReadHeaderTimeout, "The maximum duration for reading the header of requests.")
-	o.cmd.Flags().DurationVar(&o.ShutdownDelay, "shutdown-delay", 0, "How long to keep serving after receiving SIGTERM before shutting down, so that service discovery can stop sending scrapes to this instance first. In-flight requests are then given up to 3s to finish. Keep it below the pod's terminationGracePeriodSeconds minus those 3s.")
+	o.cmd.Flags().DurationVar(&o.ShutdownDelay, "shutdown-delay", 0, "How long to keep serving after receiving SIGTERM before shutting down, so that service discovery can stop sending scrapes to this instance first. In-flight requests are then given up to 3s to finish. Keep it below the pod's terminationGracePeriodSeconds minus those 3s, or minus 6s with --enable-otlp-export, for the final OTLP export.")
+
+	o.cmd.Flags().BoolVar(&o.EnableOTLPExport, "enable-otlp-export", false, "Enable export of metrics via OTLP. (experimental)")
+	o.cmd.Flags().StringVar(&o.OTLPEndpoint, "otlp-endpoint", "", "The endpoint for OTLP export. (experimental)")
+	o.cmd.Flags().StringVar(&o.OTLPProtocol, "otlp-protocol", "grpc", "The protocol for OTLP export (grpc or http). (experimental)")
+	o.cmd.Flags().BoolVar(&o.OTLPInsecure, "otlp-insecure", false, "Enable insecure OTLP connection. (experimental)")
+	o.cmd.Flags().DurationVar(&o.OTLPInterval, "otlp-interval", 60*time.Second, "The interval for OTLP export. (experimental)")
+	o.cmd.Flags().StringVar(&o.OTLPURLPath, "otlp-url-path", "", "The URL path for OTLP HTTP export. (experimental)")
+	o.cmd.Flags().StringVar(&o.OTLPCompression, "otlp-compression", "gzip", "Compression to use for OTLP export (gzip or none). (experimental)")
+	o.cmd.Flags().StringVar(&o.OTLPMode, "otlp-mode", "prometheus", "Shape of the OTLP export: prometheus exports the metrics as /metrics serves them, semconv follows the OpenTelemetry semantic conventions for Kubernetes, with a resource per object. (experimental)")
 }
 
 // Parse parses the flag definitions from the argument list.
@@ -279,5 +297,39 @@ func (o *Options) Validate() error {
 		return fmt.Errorf("value for --shard=%d must be between 0 and %d (--total-shards minus 1)", o.Shard, o.TotalShards-1)
 	}
 
+	// With --config, the OTLP settings may come from the file, which is merged
+	// only after this runs. RunOTLPExport validates them once it is.
+	if o.EnableOTLPExport && o.Config == "" {
+		return o.ValidateOTLP()
+	}
+
+	return nil
+}
+
+// ValidateOTLP checks the OTLP export options.
+func (o *Options) ValidateOTLP() error {
+	if o.OTLPEndpoint == "" {
+		return fmt.Errorf("--otlp-endpoint must be set when --enable-otlp-export is true")
+	}
+	// The exporters take a host and port. gRPC would accept an http(s) URL and
+	// fail only once it is used; it also takes unix: and dns: targets, which
+	// stay allowed. Building the HTTP client rejects them and any path.
+	if strings.HasPrefix(o.OTLPEndpoint, "http://") || strings.HasPrefix(o.OTLPEndpoint, "https://") {
+		return fmt.Errorf("--otlp-endpoint must be a host and optional port, without a scheme or path, got %q; set the path with --otlp-url-path", o.OTLPEndpoint)
+	}
+	if o.OTLPProtocol != "grpc" && o.OTLPProtocol != "http" {
+		return fmt.Errorf("--otlp-protocol must be either 'grpc' or 'http', got %q", o.OTLPProtocol)
+	}
+	// time.NewTicker panics on a non-positive interval.
+	if o.OTLPInterval <= 0 {
+		return fmt.Errorf("value for --otlp-interval=%s must be greater than 0", o.OTLPInterval)
+	}
+	// An empty mode, e.g. from Options built in code, is the default.
+	if o.OTLPMode != "" && o.OTLPMode != "prometheus" && o.OTLPMode != "semconv" {
+		return fmt.Errorf("value for --otlp-mode=%q must be either 'prometheus' or 'semconv'", o.OTLPMode)
+	}
+	if o.OTLPCompression != "gzip" && o.OTLPCompression != "none" {
+		return fmt.Errorf("value for --otlp-compression=%q must be either 'gzip' or 'none'", o.OTLPCompression)
+	}
 	return nil
 }

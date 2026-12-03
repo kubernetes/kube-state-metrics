@@ -161,11 +161,12 @@ func endpointMetricFamilies(allowAnnotationsList, allowLabelsList []string) []ge
 
 				for _, s := range e.Subsets {
 					for _, port := range s.Ports {
-						for _, available := range s.Addresses {
-							add([]string{string(port.Protocol), strconv.FormatInt(int64(port.Port), 10), port.Name, available.IP, "true"})
+						protocol, number := string(port.Protocol), strconv.FormatInt(int64(port.Port), 10)
+						for _, a := range s.Addresses {
+							add([]string{protocol, number, port.Name, a.IP, "true"})
 						}
-						for _, notReadyAddresses := range s.NotReadyAddresses {
-							add([]string{string(port.Protocol), strconv.FormatInt(int64(port.Port), 10), port.Name, notReadyAddresses.IP, "false"})
+						for _, a := range s.NotReadyAddresses {
+							add([]string{protocol, number, port.Name, a.IP, "false"})
 						}
 					}
 				}
@@ -187,13 +188,14 @@ func endpointMetricFamilies(allowAnnotationsList, allowLabelsList []string) []ge
 				seen := map[string]struct{}{}
 				for _, s := range e.Subsets {
 					for _, port := range s.Ports {
-						key := port.Name + "\x00" + string(port.Protocol) + "\x00" + strconv.FormatInt(int64(port.Port), 10)
+						labelValues := []string{port.Name, string(port.Protocol), strconv.FormatInt(int64(port.Port), 10)}
+						key := strings.Join(labelValues, "\x00")
 						if _, ok := seen[key]; ok {
 							continue
 						}
 						seen[key] = struct{}{}
 						ms = append(ms, &metric.Metric{
-							LabelValues: []string{port.Name, string(port.Protocol), strconv.FormatInt(int64(port.Port), 10)},
+							LabelValues: labelValues,
 							LabelKeys:   portsLabelKeys,
 							Value:       1,
 						})

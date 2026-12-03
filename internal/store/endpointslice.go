@@ -98,7 +98,10 @@ func createEndpointsSliceHints() generator.FamilyGenerator {
 		basemetrics.ALPHA,
 		"",
 		wrapEndpointSliceFunc(func(e *discoveryv1.EndpointSlice) *metric.Family {
-			m := []*metric.Metric{}
+			labelKeys := []string{"address", "for_zone", "for_node"}
+			// Two endpoints may share an address, and a hint may list a zone or
+			// node twice, which would otherwise produce identical series.
+			d := newSeriesDeduper(labelKeys)
 			for _, ep := range e.Endpoints {
 				// Hints are populated when the endpoint is configured for topology-aware
 				// routing: forZones for zone-local routing, forNodes for node-local
@@ -125,22 +128,14 @@ func createEndpointsSliceHints() generator.FamilyGenerator {
 					// the loop: if that slice ever had spare capacity, every zone
 					// would write into the same backing array and report the last
 					// one.
-					m = append(m, &metric.Metric{
-						LabelKeys:   []string{"address", "for_zone", "for_node"},
-						LabelValues: []string{address, zone.Name, ""},
-						Value:       1,
-					})
+					d.add([]string{address, zone.Name, ""})
 				}
 				for _, node := range ep.Hints.ForNodes {
-					m = append(m, &metric.Metric{
-						LabelKeys:   []string{"address", "for_zone", "for_node"},
-						LabelValues: []string{address, "", node.Name},
-						Value:       1,
-					})
+					d.add([]string{address, "", node.Name})
 				}
 			}
 			return &metric.Family{
-				Metrics: m,
+				Metrics: d.metrics,
 			}
 		}),
 	)
@@ -154,7 +149,10 @@ func createEndpointsSliceEndpoints() generator.FamilyGenerator {
 		basemetrics.ALPHA,
 		"",
 		wrapEndpointSliceFunc(func(e *discoveryv1.EndpointSlice) *metric.Family {
-			m := []*metric.Metric{}
+			labelKeys := []string{"ready", "serving", "hostname", "terminating", "targetref_kind", "targetref_name", "targetref_namespace", "endpoint_nodename", "endpoint_zone", "address"}
+			// Two endpoints may list the same address with the same attributes,
+			// which would otherwise produce identical series.
+			d := newSeriesDeduper(labelKeys)
 			for _, ep := range e.Endpoints {
 
 				var ready, serving, terminating, hostname, targetrefKind, targetrefName, targetrefNamespace, endpointNodename, endpointZone string
@@ -188,23 +186,12 @@ func createEndpointsSliceEndpoints() generator.FamilyGenerator {
 					endpointZone = *ep.Zone
 				}
 
-				labelKeys := []string{"ready", "serving", "hostname", "terminating", "targetref_kind", "targetref_name", "targetref_namespace", "endpoint_nodename", "endpoint_zone", "address"}
-				labelValues := []string{ready, serving, hostname, terminating, targetrefKind, targetrefName, targetrefNamespace, endpointNodename, endpointZone}
-
 				for _, address := range ep.Addresses {
-					newlabelValues := make([]string, len(labelValues))
-					copy(newlabelValues, labelValues)
-					newlabelValues = append(newlabelValues, address)
-
-					m = append(m, &metric.Metric{
-						LabelKeys:   labelKeys,
-						LabelValues: newlabelValues,
-						Value:       1,
-					})
+					d.add([]string{ready, serving, hostname, terminating, targetrefKind, targetrefName, targetrefNamespace, endpointNodename, endpointZone, address})
 				}
 			}
 			return &metric.Family{
-				Metrics: m,
+				Metrics: d.metrics,
 			}
 		}),
 	)

@@ -435,3 +435,31 @@ func convertValueToFloat64(q *resource.Quantity) float64 {
 	}
 	return float64(q.MilliValue()) / 1000
 }
+
+// seriesDeduper collects the metrics of one family, skipping any whose label
+// values were already added, so that an object never exports the same series
+// twice.
+type seriesDeduper struct {
+	labelKeys []string
+	seen      map[string]struct{}
+	metrics   []*metric.Metric
+}
+
+func newSeriesDeduper(labelKeys []string) *seriesDeduper {
+	return &seriesDeduper{labelKeys: labelKeys, seen: map[string]struct{}{}, metrics: []*metric.Metric{}}
+}
+
+// add appends a metric with value 1 for labelValues, unless one was already
+// added. labelValues must not be modified afterwards.
+func (d *seriesDeduper) add(labelValues []string) {
+	key := strings.Join(labelValues, "\x00")
+	if _, ok := d.seen[key]; ok {
+		return
+	}
+	d.seen[key] = struct{}{}
+	d.metrics = append(d.metrics, &metric.Metric{
+		LabelKeys:   d.labelKeys,
+		LabelValues: labelValues,
+		Value:       1,
+	})
+}

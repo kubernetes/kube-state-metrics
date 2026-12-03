@@ -136,6 +136,44 @@ func TestEndpointStore(t *testing.T) {
                                 kube_endpoint_address{endpoint="single-port-endpoint",ip="127.0.0.1",namespace="default",port_name="",port_number="8080",port_protocol="TCP",ready="true"} 1
 			`,
 		},
+		{
+			// Two subsets share the http port, and one address is listed in
+			// both of them. Each series must still be exported only once. An
+			// address that is ready in one subset and not ready in another
+			// keeps a series for each.
+			Obj: &v1.Endpoints{
+				Name:              "overlapping-endpoint",
+				CreationTimestamp: metav1.Time{Time: time.Unix(1500000000, 0)},
+				Namespace:         "default",
+				Subsets: []v1.EndpointSubset{
+					{
+						Addresses:         []v1.EndpointAddress{{IP: "10.0.0.1"}},
+						NotReadyAddresses: []v1.EndpointAddress{{IP: "10.0.0.2"}},
+						Ports: []v1.EndpointPort{
+							{Port: 8080, Name: "http", Protocol: v1.ProtocolTCP},
+							{Port: 9090, Name: "metrics", Protocol: v1.ProtocolTCP},
+						},
+					},
+					{
+						Addresses: []v1.EndpointAddress{{IP: "10.0.0.1"}, {IP: "10.0.0.2"}},
+						Ports: []v1.EndpointPort{
+							{Port: 8080, Name: "http", Protocol: v1.ProtocolTCP},
+						},
+					},
+				},
+			},
+			Want: metadata + `
+				kube_endpoint_created{endpoint="overlapping-endpoint",namespace="default"} 1.5e+09
+				kube_endpoint_info{endpoint="overlapping-endpoint",namespace="default"} 1
+				kube_endpoint_address{endpoint="overlapping-endpoint",ip="10.0.0.1",namespace="default",port_name="http",port_number="8080",port_protocol="TCP",ready="true"} 1
+				kube_endpoint_address{endpoint="overlapping-endpoint",ip="10.0.0.1",namespace="default",port_name="metrics",port_number="9090",port_protocol="TCP",ready="true"} 1
+				kube_endpoint_address{endpoint="overlapping-endpoint",ip="10.0.0.2",namespace="default",port_name="http",port_number="8080",port_protocol="TCP",ready="false"} 1
+				kube_endpoint_address{endpoint="overlapping-endpoint",ip="10.0.0.2",namespace="default",port_name="http",port_number="8080",port_protocol="TCP",ready="true"} 1
+				kube_endpoint_address{endpoint="overlapping-endpoint",ip="10.0.0.2",namespace="default",port_name="metrics",port_number="9090",port_protocol="TCP",ready="false"} 1
+				kube_endpoint_ports{endpoint="overlapping-endpoint",namespace="default",port_name="http",port_protocol="TCP",port_number="8080"} 1
+				kube_endpoint_ports{endpoint="overlapping-endpoint",namespace="default",port_name="metrics",port_protocol="TCP",port_number="9090"} 1
+			`,
+		},
 	}
 	for i, c := range cases {
 		c.Func = generator.ComposeMetricGenFuncs(endpointMetricFamilies(nil, nil))

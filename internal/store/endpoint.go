@@ -19,6 +19,7 @@ package store
 import (
 	"context"
 	"strconv"
+	"strings"
 
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -142,26 +143,30 @@ func endpointMetricFamilies(allowAnnotationsList, allowLabelsList []string) []ge
 			wrapEndpointDefaultLabels(addressLabelKeys),
 			wrapEndpointFunc(func(e *v1.Endpoints) *metric.Family {
 				ms := []*metric.Metric{}
+				// The API allows the same address and port in more than one
+				// subset, which would otherwise produce identical series.
+				seen := map[string]struct{}{}
+				add := func(labelValues []string) {
+					key := strings.Join(labelValues, "\x00")
+					if _, ok := seen[key]; ok {
+						return
+					}
+					seen[key] = struct{}{}
+					ms = append(ms, &metric.Metric{
+						LabelValues: labelValues,
+						LabelKeys:   addressLabelKeys,
+						Value:       1,
+					})
+				}
 
 				for _, s := range e.Subsets {
 					for _, port := range s.Ports {
-						for _, available := range s.Addresses {
-							labelValues := []string{string(port.Protocol), strconv.FormatInt(int64(port.Port), 10), port.Name}
-
-							ms = append(ms, &metric.Metric{
-								LabelValues: append(labelValues, available.IP, "true"),
-								LabelKeys:   addressLabelKeys,
-								Value:       1,
-							})
+						protocol, number := string(port.Protocol), strconv.FormatInt(int64(port.Port), 10)
+						for _, a := range s.Addresses {
+							add([]string{protocol, number, port.Name, a.IP, "true"})
 						}
-						for _, notReadyAddresses := range s.NotReadyAddresses {
-							labelValues := []string{string(port.Protocol), strconv.FormatInt(int64(port.Port), 10), port.Name}
-
-							ms = append(ms, &metric.Metric{
-								LabelValues: append(labelValues, notReadyAddresses.IP, "false"),
-								LabelKeys:   addressLabelKeys,
-								Value:       1,
-							})
+						for _, a := range s.NotReadyAddresses {
+							add([]string{protocol, number, port.Name, a.IP, "false"})
 						}
 					}
 				}
@@ -179,10 +184,18 @@ func endpointMetricFamilies(allowAnnotationsList, allowLabelsList []string) []ge
 			wrapEndpointDefaultLabels(portsLabelKeys),
 			wrapEndpointFunc(func(e *v1.Endpoints) *metric.Family {
 				ms := []*metric.Metric{}
+				// Subsets may list the same port more than once.
+				seen := map[string]struct{}{}
 				for _, s := range e.Subsets {
 					for _, port := range s.Ports {
+						labelValues := []string{port.Name, string(port.Protocol), strconv.FormatInt(int64(port.Port), 10)}
+						key := strings.Join(labelValues, "\x00")
+						if _, ok := seen[key]; ok {
+							continue
+						}
+						seen[key] = struct{}{}
 						ms = append(ms, &metric.Metric{
-							LabelValues: []string{port.Name, string(port.Protocol), strconv.FormatInt(int64(port.Port), 10)},
+							LabelValues: labelValues,
 							LabelKeys:   portsLabelKeys,
 							Value:       1,
 						})

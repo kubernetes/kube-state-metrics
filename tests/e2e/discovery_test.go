@@ -186,13 +186,9 @@ func TestVariableVKsDiscoveryAndResolution(t *testing.T) {
 	rm.writeResourceFiles(t)
 
 	// Apply initial CRD and CR to the cluster.
-	err = exec.Command("kubectl", "apply", "-f", rm.initCrdFile.Name()).Run() //nolint:gosec
-	if err != nil {
-		t.Fatalf("failed to apply initial crd: %v", err)
-	}
-	err = exec.Command("kubectl", "apply", "-f", rm.initCrFile.Name()).Run() //nolint:gosec
-	if err != nil {
-		t.Fatalf("failed to apply initial cr: %v", err)
+	applyCRDAndWait(t, rm.initCrdFile.Name(), "myplatforms.contoso.com")
+	if out, err := exec.Command("kubectl", "apply", "-f", rm.initCrFile.Name()).CombinedOutput(); err != nil { //nolint:gosec
+		t.Fatalf("failed to apply initial cr: %v: %s", err, out)
 	}
 	klog.InfoS("applied initial CR and CRD manifests")
 
@@ -230,13 +226,9 @@ func TestVariableVKsDiscoveryAndResolution(t *testing.T) {
 	}
 
 	// Apply new CRD and CR to the cluster.
-	err = exec.Command("kubectl", "apply", "-f", rm.newCrdFile.Name()).Run() //nolint:gosec
-	if err != nil {
-		t.Fatalf("failed to apply new crd: %v", err)
-	}
-	err = exec.Command("kubectl", "apply", "-f", rm.newCrFile.Name()).Run() //nolint:gosec
-	if err != nil {
-		t.Fatalf("failed to apply new cr: %v", err)
+	applyCRDAndWait(t, rm.newCrdFile.Name(), "updates.contoso.com")
+	if out, err := exec.Command("kubectl", "apply", "-f", rm.newCrFile.Name()).CombinedOutput(); err != nil { //nolint:gosec
+		t.Fatalf("failed to apply new cr: %v: %s", err, out)
 	}
 	err = exec.Command("kubectl", "delete", "myplatform", "test-dotnet-app").Run() //nolint:gosec
 	if err != nil {
@@ -431,4 +423,16 @@ spec:
                   type: string
           required: ["spec"]
 `
+}
+
+// applyCRDAndWait applies the CRD manifest at path and waits until the CRD is
+// established, so that CRs of its kind can be created right afterwards.
+func applyCRDAndWait(t *testing.T, path, name string) {
+	t.Helper()
+	if out, err := exec.Command("kubectl", "apply", "-f", path).CombinedOutput(); err != nil { //nolint:gosec
+		t.Fatalf("failed to apply crd %s: %v: %s", name, err, out)
+	}
+	if out, err := exec.Command("kubectl", "wait", "--for=condition=Established", "--timeout=60s", "crd/"+name).CombinedOutput(); err != nil { //nolint:gosec
+		t.Fatalf("failed waiting for crd %s to be established: %v: %s", name, err, out)
+	}
 }

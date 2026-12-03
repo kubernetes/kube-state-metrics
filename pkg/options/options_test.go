@@ -21,6 +21,7 @@ import (
 	"math"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -229,6 +230,17 @@ func TestValidate(t *testing.T) {
 			name:   "last shard of a sharded set",
 			mutate: func(o *Options) { o.Shard = 2; o.TotalShards = 3 },
 		},
+		{
+			name:    "OTLP export without an endpoint",
+			mutate:  func(o *Options) { o.EnableOTLPExport = true },
+			wantErr: true,
+		},
+		{
+			// The endpoint may be in the config file, which is merged after
+			// Validate runs.
+			name:   "OTLP export without an endpoint, with a config file",
+			mutate: func(o *Options) { o.EnableOTLPExport = true; o.Config = "/etc/ksm/config.yaml" },
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := NewOptions()
@@ -290,5 +302,85 @@ func TestOptionsClone(t *testing.T) {
 	}
 	if opts.Port != 8080 {
 		t.Errorf("Port changed through clone: %d", opts.Port)
+	}
+}
+
+func TestValidateOTLP(t *testing.T) {
+	valid := func() *Options {
+		return &Options{
+			EnableOTLPExport: true,
+			OTLPEndpoint:     "localhost:4317",
+			OTLPProtocol:     "grpc",
+			OTLPInterval:     60 * time.Second,
+			OTLPCompression:  "gzip",
+		}
+	}
+
+	for _, tt := range []struct {
+		name    string
+		mutate  func(*Options)
+		wantErr string
+	}{
+		{name: "valid grpc"},
+		{name: "valid http", mutate: func(o *Options) { o.OTLPProtocol = "http" }},
+		{
+			name:    "missing endpoint",
+			mutate:  func(o *Options) { o.OTLPEndpoint = "" },
+			wantErr: "--otlp-endpoint must be set",
+		},
+		{
+			name:    "endpoint URL",
+			mutate:  func(o *Options) { o.OTLPEndpoint = "https://collector:4318/v1/metrics" },
+			wantErr: "without a scheme or path",
+		},
+		{name: "IPv6 endpoint", mutate: func(o *Options) { o.OTLPEndpoint = "[::1]:4317" }},
+		{name: "gRPC unix socket", mutate: func(o *Options) { o.OTLPEndpoint = "unix:///var/run/otel/otlp.sock" }},
+		{
+			name:    "unknown protocol",
+			mutate:  func(o *Options) { o.OTLPProtocol = "thrift" },
+			wantErr: "--otlp-protocol must be either",
+		},
+		{
+			name:    "zero interval",
+			mutate:  func(o *Options) { o.OTLPInterval = 0 },
+			wantErr: "must be greater than 0",
+		},
+		{
+			name:    "negative interval",
+			mutate:  func(o *Options) { o.OTLPInterval = -time.Second },
+			wantErr: "must be greater than 0",
+		},
+		{name: "gzip compression", mutate: func(o *Options) { o.OTLPCompression = "gzip" }},
+		{name: "no compression", mutate: func(o *Options) { o.OTLPCompression = "none" }},
+		{
+			name:    "empty compression",
+			mutate:  func(o *Options) { o.OTLPCompression = "" },
+			wantErr: "must be either 'gzip' or 'none'",
+		},
+		{
+			name:    "unknown compression",
+			mutate:  func(o *Options) { o.OTLPCompression = "brotli" },
+			wantErr: "must be either 'gzip' or 'none'",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			o := valid()
+			if tt.mutate != nil {
+				tt.mutate(o)
+			}
+			err := o.ValidateOTLP()
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("expected an error containing %q", tt.wantErr)
+			}
+			if !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("error = %q, want it to contain %q", err, tt.wantErr)
+			}
+		})
 	}
 }

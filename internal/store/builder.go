@@ -763,10 +763,14 @@ func newCRReflectorStopCh(ctx context.Context, gvkStopCh chan struct{}) chan str
 func (b *Builder) storeOptions(expectedType any, objectLimit int64) []metricsstore.Option {
 	opts := []metricsstore.Option{b.objectLimitOption(expectedType, objectLimit)}
 	if b.memoryReleaser != nil {
+		// Bound here rather than read in the hook: a ConfigureStore callback
+		// can apply WithReleaseMemoryAfterInitialSync again, replacing the
+		// releaser while this store relists.
+		schedule := b.memoryReleaser.schedule
 		// Only the initial sync: a store whose watch keeps failing relists
 		// every few seconds, and would force a GC each time.
 		var once sync.Once
-		opts = append(opts, metricsstore.WithReplaceHook(func() { once.Do(b.memoryReleaser.schedule) }))
+		opts = append(opts, metricsstore.WithReplaceHook(func() { once.Do(schedule) }))
 	}
 	return opts
 }

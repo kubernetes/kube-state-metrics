@@ -109,3 +109,27 @@ func TestStoreOptionsReleaseMemoryOncePerStore(t *testing.T) {
 	list(second, 2)
 	step(2)
 }
+
+// A store's replace hook must not read the builder's releaser, which
+// WithReleaseMemoryAfterInitialSync replaces if a ConfigureStore callback
+// applies it again while the store relists. Run with -race.
+func TestStoreOptionsDoNotReadTheBuilderAfterwards(t *testing.T) {
+	b := NewBuilder()
+	b.memoryReleaser = newMemoryReleaserWith(testingclock.NewFakeClock(time.Now()), time.Second, func() {})
+	s := metricsstore.NewMetricsStore([]string{}, func(any) []metric.FamilyInterface { return nil }, b.storeOptions(&v1.Pod{}, 0)...)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for rv := range 100 {
+			if err := s.Replace([]any{&v1.Pod{}}, strconv.Itoa(rv)); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}()
+	for range 100 {
+		b.WithReleaseMemoryAfterInitialSync()
+	}
+	<-done
+}

@@ -186,6 +186,16 @@ function test_otlp() {
         fi
     }
 
+    # Cleans up after a failed test, which exits before the end of the
+    # function. It is safe to run again after the cleanup there.
+    function cleanup_otlp() {
+        stop_prometheus_port_forward
+        rm -f ./tests/e2e/otlp/deployment-temp.yaml
+        kubectl delete -k ./examples/standard/ --ignore-not-found || true
+        kubectl delete -f ./tests/e2e/otlp/prometheus.yaml --ignore-not-found || true
+    }
+    trap cleanup_otlp EXIT
+
     function wait_for_prometheus() {
         echo "Waiting for Prometheus to be queryable..."
         for i in {1..60}; do
@@ -276,10 +286,11 @@ function test_otlp() {
     # The main tests reuse the Service, which must not route to this pod's
     # kube_pod_info-only metrics while it terminates.
     kubectl wait --for=delete pod -l app.kubernetes.io/name=kube-state-metrics -n kube-system --timeout=120s
-    rm ./tests/e2e/otlp/deployment-temp.yaml
+    rm -f ./tests/e2e/otlp/deployment-temp.yaml
 
     stop_prometheus_port_forward
     kubectl delete -f ./tests/e2e/otlp/prometheus.yaml
+    trap - EXIT
     echo "OTLP tests passed."
 }
 

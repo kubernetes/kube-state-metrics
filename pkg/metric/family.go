@@ -16,10 +16,6 @@ limitations under the License.
 
 package metric
 
-import (
-	"bytes"
-)
-
 // FamilyInterface interface for a family
 type FamilyInterface interface {
 	Inspect(inspect func(Family))
@@ -47,20 +43,23 @@ func (f Family) ByteSlice() []byte {
 // the extended slice. Callers rendering many families for the same object can
 // share a single buffer instead of allocating one per family.
 func (f Family) AppendBytes(b []byte) []byte {
-	// Nothing to render. Returning early also avoids bytes.Buffer.Grow's minimum
-	// allocation, which empty families would otherwise pay on every event.
+	// Nothing to render. Returning early avoids unnecessary sizing work on
+	// empty families.
 	if len(f.Metrics) == 0 {
 		return b
 	}
 
-	buf := bytes.NewBuffer(b)
-	buf.Grow(f.SizeHint())
+	if hint := f.SizeHint(); cap(b)-len(b) < hint {
+		nb := make([]byte, len(b), len(b)+hint)
+		copy(nb, b)
+		b = nb
+	}
 	for _, m := range f.Metrics {
-		buf.WriteString(f.Name)
-		m.Write(buf)
+		b = append(b, f.Name...)
+		b = m.AppendBytes(b)
 	}
 
-	return buf.Bytes()
+	return b
 }
 
 // valueSizeHint is the assumed rendered length of a metric value plus the

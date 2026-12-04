@@ -88,7 +88,7 @@ type Options struct {
 	AutoGoMemlimit       bool  `yaml:"auto-gomemlimit"`
 	CustomResourcesOnly  bool  `yaml:"custom_resources_only"`
 	EnableGZIPEncoding   bool  `yaml:"enable_gzip_encoding"`
-	Help                 bool  `yaml:"help"`
+	Help                 bool  `yaml:"-"`
 	TrackUnscheduledPods bool  `yaml:"track_unscheduled_pods"`
 	UseAPIServerCache    bool  `yaml:"use_api_server_cache"`
 	ObjectLimit          int64 `yaml:"object_limit"`

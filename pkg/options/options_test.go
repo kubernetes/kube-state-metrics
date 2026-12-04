@@ -335,6 +335,13 @@ func TestValidateOTLP(t *testing.T) {
 		},
 		{name: "IPv6 endpoint", mutate: func(o *Options) { o.OTLPEndpoint = "[::1]:4317" }},
 		{name: "gRPC unix socket", mutate: func(o *Options) { o.OTLPEndpoint = "unix:///var/run/otel/otlp.sock" }},
+		{name: "gRPC relative unix socket", mutate: func(o *Options) { o.OTLPEndpoint = "unix:run/otlp.sock" }},
+		{name: "gRPC dns target", mutate: func(o *Options) { o.OTLPEndpoint = "dns:///collector:4317" }},
+		{
+			name:    "gRPC endpoint with a path",
+			mutate:  func(o *Options) { o.OTLPEndpoint = "collector:4317/v1/metrics" },
+			wantErr: "without a scheme or path",
+		},
 		{
 			name:    "unknown protocol",
 			mutate:  func(o *Options) { o.OTLPProtocol = "thrift" },

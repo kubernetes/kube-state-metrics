@@ -104,9 +104,10 @@ func attrMap(kvs []*commonpb.KeyValue) map[string]string {
 }
 
 // newTestHTTPClient returns an OTLP/HTTP client that sends uncompressed to url.
+// It does not read the OTEL_EXPORTER_OTLP_* variables of the test process.
 func newTestHTTPClient(t testing.TB, url string) otlpClient {
 	t.Helper()
-	c, err := newOTLPClient(&options.Options{OTLPEndpoint: strings.TrimPrefix(url, "http://"), OTLPProtocol: "http", OTLPInsecure: true, OTLPCompression: "none"})
+	c, err := newOTLPHTTPClient(otlpClientConfig{endpoint: strings.TrimPrefix(url, "http://"), urlPath: otlpDefaultURLPath, insecure: true, timeout: otlpRequestTimeout})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -381,6 +382,21 @@ func TestExportOTLPSkipsAFamilyWhoseTypeConflicts(t *testing.T) {
 	// would be a sum, so it is skipped.
 	if m.cumulative || len(m.points) != 2 {
 		t.Errorf("kube_x: cumulative %v with %d points, want a gauge with the gauge's and the info's point", m.cumulative, len(m.points))
+	}
+}
+
+// An export whose context has ended stops reading the stores, even ones that
+// would send nothing, and reports why.
+func TestExportOTLPStopsReadingStoresOnceTheContextIsDone(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), -time.Second)
+	defer cancel()
+	exp := &recordingClient{}
+	err := newOTLPTestHandler(t, newBenchStore(t, 10, 2)).exportOTLP(ctx, otlpExport{client: exp, maxBytes: otlpMaxRequestBytes}, time.Now())
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("err = %v, want the context's", err)
+	}
+	if len(exp.requests) != 0 {
+		t.Errorf("sent %d requests after the context ended", len(exp.requests))
 	}
 }
 

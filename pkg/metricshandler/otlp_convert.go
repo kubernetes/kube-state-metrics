@@ -118,6 +118,12 @@ type otlpPrometheusWalk struct {
 // writer exports the families of one writer, and reports whether the export
 // has to stop.
 func (p *otlpPrometheusWalk) writer(w *metricsstore.MetricsWriter) (stop bool) {
+	// Only a request observes ctx, and stores without samples send none, so
+	// an ended export would otherwise go on reading them.
+	if p.b.ctx.Err() != nil {
+		p.b.stopped = true
+		return true
+	}
 	p.objects = p.objects[:0]
 	w.RangeObjects(func(families [][]byte) {
 		p.objects = append(p.objects, families)

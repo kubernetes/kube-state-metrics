@@ -58,7 +58,9 @@ func TestSelfMetricsConversion(t *testing.T) {
 
 	reg.MustRegister(counter, gauge, hist, summary)
 
-	got := selfMetrics(reg, uint64(time.Unix(1700000000, 0).UnixNano()))
+	// Observed after the fixtures were created, as an export would be.
+	now := uint64(time.Now().UnixNano())
+	got := selfMetrics(reg, now)
 
 	if len(got) != 3 {
 		names := []string{}
@@ -82,8 +84,8 @@ func TestSelfMetricsConversion(t *testing.T) {
 	}
 	// client_golang records when a counter was created, the point it counts
 	// from.
-	if sum.GetDataPoints()[0].GetStartTimeUnixNano() == 0 {
-		t.Error("counter data point has no StartTime")
+	if start := sum.GetDataPoints()[0].GetStartTimeUnixNano(); start == 0 || start > sum.GetDataPoints()[0].GetTimeUnixNano() {
+		t.Errorf("counter data point StartTime %d, want a nonzero one no later than its time %d", start, sum.GetDataPoints()[0].GetTimeUnixNano())
 	}
 	if c.GetDescription() != "Number of list calls." {
 		t.Errorf("help text not carried through: %q", c.GetDescription())
@@ -102,6 +104,9 @@ func TestSelfMetricsConversion(t *testing.T) {
 		t.Fatalf("histogram became %T, want a Histogram", h.GetData())
 	}
 	dp := h.GetHistogram().GetDataPoints()[0]
+	if start := dp.GetStartTimeUnixNano(); start == 0 || start > dp.GetTimeUnixNano() {
+		t.Errorf("histogram data point StartTime %d, want a nonzero one no later than its time %d", start, dp.GetTimeUnixNano())
+	}
 	// Prometheus reports cumulative buckets; OTLP wants per-bucket counts, and
 	// one more count than bounds for the overflow.
 	if len(dp.BucketCounts) != len(dp.ExplicitBounds)+1 {

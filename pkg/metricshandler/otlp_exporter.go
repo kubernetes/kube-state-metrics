@@ -20,7 +20,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -128,13 +127,19 @@ func (m *MetricsHandler) RunOTLPExport(ctx context.Context, reg *prometheus.Regi
 	// restart or config reload leaves a gap of about the sync time rather
 	// than an interval, and does not send a partial cluster. A store that
 	// never syncs, e.g. for lack of RBAC or an API the cluster does not
-	// serve, holds it back for one interval.
+	// serve, holds it back for one interval. The stores are still polled
+	// after it, so that a sync that comes later is exported then rather than
+	// an interval later.
 	_ = wait.PollUntilContextTimeout(ctx, otlpSyncPollInterval, m.opts.OTLPInterval, false, func(context.Context) (bool, error) {
 		return m.storesSynced(), nil
 	})
+	var syncPoll <-chan time.Time
 	if ctx.Err() == nil {
 		if unsynced := m.unsyncedResources(); len(unsynced) > 0 {
 			klog.InfoS("Exporting to OTLP before every store has synced", "unsynced", unsynced)
+			syncTicker := time.NewTicker(otlpSyncPollInterval)
+			defer syncTicker.Stop()
+			syncPoll = syncTicker.C
 		}
 		export()
 	}
@@ -146,6 +151,12 @@ func (m *MetricsHandler) RunOTLPExport(ctx context.Context, reg *prometheus.Regi
 		case <-ctx.Done():
 			m.stopOTLPExport(e, exported)
 			return nil
+		case <-syncPoll:
+			if m.storesSynced() {
+				syncPoll = nil
+				export()
+				ticker.Reset(m.opts.OTLPInterval)
+			}
 		case <-ticker.C:
 			export()
 		}
@@ -215,8 +226,9 @@ func (m *MetricsHandler) unsyncedResources() []string {
 // attributes would name the OpenTelemetry SDK, which does not build the data
 // here.
 //
-// An "unknown_service:..." name, as resource.Default() sets when nothing names
-// the service, is not taken as explicit, so our name replaces it.
+// resource.Environment() does not add the "unknown_service:..." fallback name
+// that resource.Default() does, so any service.name in it was set explicitly
+// and is kept, whatever it starts with.
 func otlpResource(opts *options.Options) *resource.Resource {
 	base := resource.Environment()
 
@@ -262,11 +274,10 @@ func instanceID(opts *options.Options) string {
 	return host
 }
 
-// hasServiceName reports whether the resource names the service as something
-// other than the "unknown_service:<binary>" placeholder.
+// hasServiceName reports whether the resource names the service.
 func hasServiceName(res *resource.Resource) bool {
 	name, ok := res.Set().Value("service.name")
-	return ok && !strings.HasPrefix(name.AsString(), "unknown_service")
+	return ok && name.AsString() != ""
 }
 
 // otlpResourceAttributes returns the attributes of a resource as OTLP

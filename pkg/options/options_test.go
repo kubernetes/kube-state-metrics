@@ -130,6 +130,7 @@ func TestUnmarshalConfigFile(t *testing.T) {
 		{name: "misspelled key", config: "prot: 9090\n", wantErr: true},
 		{name: "command line only key", config: "config: /etc/ksm/other.yaml\n", wantErr: true},
 		{name: "help key", config: "help: true\n", wantErr: true},
+		{name: "continue without config key", config: "continue_without_config: true\n", wantErr: true},
 		{name: "invalid yaml", config: "port: [\n", wantErr: true},
 		{name: "leading document marker", config: "---\nport: 9090\n"},
 		{name: "trailing empty document", config: "port: 9090\n---\n"},
@@ -151,6 +152,22 @@ func TestUnmarshalConfigFile(t *testing.T) {
 	if opts.CustomResourceConfigFile != "/etc/ksm/crs.yaml" || opts.Port != 9090 {
 		t.Fatalf("expected the config values to be applied, got crs=%q port=%d", opts.CustomResourceConfigFile, opts.Port)
 	}
+
+	// A rejected file leaves the options as they were, although the decoder
+	// goes on past the value of the wrong type.
+	opts = NewOptions()
+	if err := UnmarshalConfigFile([]byte("port: abc\nnamespaces: [x]\n"), opts); err == nil {
+		t.Fatal("expected a value of the wrong type to be rejected")
+	}
+	if len(opts.Namespaces) != 0 || opts.Port != NewOptions().Port {
+		t.Fatalf("expected a rejected file to leave the options unchanged, got namespaces=%v port=%d", opts.Namespaces, opts.Port)
+	}
+
+	// The removed key's error names its replacement.
+	err := UnmarshalConfigFile([]byte("custom_resource_config_file: /etc/ksm/crs.yaml\n"), NewOptions())
+	if err == nil || !strings.Contains(err.Error(), "use custom_resource_state_config_file instead") {
+		t.Fatalf("expected the error for the removed key to name its replacement, got %v", err)
+	}
 }
 
 // TestConfigFileKeysDocumented checks that the options config file keys listed
@@ -160,8 +177,17 @@ func TestConfigFileKeysDocumented(t *testing.T) {
 	var accepted []string
 	typ := reflect.TypeFor[Options]()
 	for i := range typ.NumField() {
-		tag, ok := typ.Field(i).Tag.Lookup("yaml")
-		if !ok || tag == "-" {
+		field := typ.Field(i)
+		tag, ok := field.Tag.Lookup("yaml")
+		if !ok {
+			// The decoder accepts an exported field without a tag under its
+			// lowercased name, which the docs would then miss.
+			if field.IsExported() {
+				t.Errorf("exported field %s has no yaml tag, so the options config file accepts it as %q", field.Name, strings.ToLower(field.Name))
+			}
+			continue
+		}
+		if tag == "-" {
 			continue
 		}
 		accepted = append(accepted, strings.Split(tag, ",")[0])

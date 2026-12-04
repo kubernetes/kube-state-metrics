@@ -68,7 +68,7 @@ type Options struct {
 	TelemetryHost                           string   `yaml:"telemetry_host"`
 
 	Config                string `yaml:"-"`
-	ContinueWithoutConfig bool   `yaml:"continue_without_config"`
+	ContinueWithoutConfig bool   `yaml:"-"`
 
 	Namespaces              NamespaceList `yaml:"namespaces"`
 	NamespacesDenylist      NamespaceList `yaml:"namespaces_denylist"`
@@ -104,20 +104,24 @@ func GetConfigFile(opt Options) string {
 // match an option are rejected rather than ignored, so a typo or a removed key
 // fails loudly instead of silently leaving the option at its previous value.
 // Any document after the first must be empty, as its keys would otherwise be
-// ignored without being checked.
+// ignored without being checked. o is only changed if the file is accepted.
 func UnmarshalConfigFile(configFile []byte, o *Options) error {
+	// Decoded onto a copy, as decoding goes on past a value of the wrong type
+	// and would leave o with part of a rejected file.
+	next := o.Clone()
 	dec := yaml.NewDecoder(bytes.NewReader(configFile))
 	dec.KnownFields(true)
-	if err := dec.Decode(o); err != nil {
+	if err := dec.Decode(next); err != nil {
 		if errors.Is(err, io.EOF) {
 			return nil
 		}
-		return err
+		return explainRemovedKeys(err)
 	}
 	for {
 		var extra yaml.Node
 		if err := dec.Decode(&extra); err != nil {
 			if errors.Is(err, io.EOF) {
+				*o = *next
 				return nil
 			}
 			return err
@@ -126,6 +130,23 @@ func UnmarshalConfigFile(configFile []byte, o *Options) error {
 			return errors.New("the options config file must contain a single YAML document")
 		}
 	}
+}
+
+// removedConfigFileKeys maps keys that the options config file no longer
+// accepts to the keys that replace them.
+var removedConfigFileKeys = map[string]string{
+	"custom_resource_config_file": "custom_resource_state_config_file",
+}
+
+// explainRemovedKeys adds the replacement of a removed key to the decoding
+// error that rejects it, which otherwise reads like a typo.
+func explainRemovedKeys(err error) error {
+	for removed, replacement := range removedConfigFileKeys {
+		if strings.Contains(err.Error(), "field "+removed+" not found") {
+			return fmt.Errorf("%w: the %s key has been removed, use %s instead", err, removed, replacement)
+		}
+	}
+	return err
 }
 
 // isEmptyDocument reports whether a decoded YAML document holds no value.

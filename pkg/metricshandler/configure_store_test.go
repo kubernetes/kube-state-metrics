@@ -72,7 +72,8 @@ func (s *stubStoreBuilder) WithCustomResourceStoreFactories(...customresource.Re
 }
 func (s *stubStoreBuilder) WithGenerateCustomResourceStoresFunc(ksmtypes.BuildCustomResourceStoresFunc) {
 }
-func (s *stubStoreBuilder) BuildStores() [][]cache.Store { return nil }
+func (s *stubStoreBuilder) WithReleaseMemoryAfterInitialSync() {}
+func (s *stubStoreBuilder) BuildStores() [][]cache.Store       { return nil }
 func (s *stubStoreBuilder) Build() metricsstore.MetricsWriterList {
 	s.buildCount.Add(1)
 	s.builtShard, s.builtTotalShards = s.shard, s.totalShards

@@ -51,6 +51,7 @@ type BuilderInterface interface {
 	Build() metricsstore.MetricsWriterList
 	BuildStores() [][]cache.Store
 	WithGenerateCustomResourceStoresFunc(f BuildCustomResourceStoresFunc)
+	WithReleaseMemoryAfterInitialSync()
 }
 
 // CustomResourceReplacer replaces the discovered custom resource set while preserving built-in names.

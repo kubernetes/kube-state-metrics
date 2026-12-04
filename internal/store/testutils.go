@@ -224,7 +224,8 @@ func validateFamilyLabels(family metric.Family, gen generator.FamilyGenerator) e
 		return validateLegacyVariableFamilyLabels(family, gen, allowedSets)
 	}
 	for _, m := range family.Metrics {
-		if err := validateSeriesLabels(family.Name, m.LabelKeys, gen.Labels); err != nil {
+		keys, _ := family.MetricLabels(m)
+		if err := validateSeriesLabels(family.Name, keys, gen.Labels); err != nil {
 			return err
 		}
 	}
@@ -265,11 +266,12 @@ func validateLegacyVariableFamilyLabels(family metric.Family, gen generator.Fami
 		return fmt.Errorf("metric %q legacy allowed label union %v does not match declared labels %v", family.Name, union, gen.Labels)
 	}
 	for _, m := range family.Metrics {
-		if dup, ok := findDuplicateLabel(m.LabelKeys); ok {
-			return fmt.Errorf("metric %q output duplicate label %q in %v", family.Name, dup, m.LabelKeys)
+		keys, _ := family.MetricLabels(m)
+		if dup, ok := findDuplicateLabel(keys); ok {
+			return fmt.Errorf("metric %q output duplicate label %q in %v", family.Name, dup, keys)
 		}
-		if !matchesAnyLabelSet(m.LabelKeys, allowedSets) {
-			return fmt.Errorf("metric %q emitted label set %v does not match any allowed set in %v", family.Name, m.LabelKeys, allowedSets)
+		if !matchesAnyLabelSet(keys, allowedSets) {
+			return fmt.Errorf("metric %q emitted label set %v does not match any allowed set in %v", family.Name, keys, allowedSets)
 		}
 	}
 	return nil

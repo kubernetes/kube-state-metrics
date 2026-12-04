@@ -321,9 +321,12 @@ func TestExportOTLPStopsWhenTheContextIsDone(t *testing.T) {
 		{name: "export deadline", deadline: true, wantErrors: 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			// Built first, so that the deadline ends the request rather
+			// than the walk before it, which would send none.
+			h := newOTLPTestHandler(t, newBenchStore(t, 100, 40))
 			ctx, cancel := context.WithCancel(context.Background())
 			if tt.deadline {
-				ctx, cancel = context.WithTimeout(context.Background(), 10*time.Millisecond)
+				ctx, cancel = context.WithTimeout(context.Background(), 200*time.Millisecond)
 			}
 			defer cancel()
 			exp := &recordingClient{fail: func(int) error {
@@ -336,7 +339,7 @@ func TestExportOTLPStopsWhenTheContextIsDone(t *testing.T) {
 			requests := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "requests_total", Help: "Requests."}, []string{"result"})
 			e := otlpExport{client: exp, requests: requests, maxBytes: 16 << 10}
 
-			if err := newOTLPTestHandler(t, newBenchStore(t, 100, 40)).exportOTLP(ctx, e, time.Now()); err == nil {
+			if err := h.exportOTLP(ctx, e, time.Now()); err == nil {
 				t.Fatal("expected the export to fail")
 			}
 			if len(exp.requests) != 1 {

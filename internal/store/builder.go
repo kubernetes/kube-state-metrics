@@ -90,6 +90,7 @@ type Builder struct {
 	shard              int32
 	useAPIServerCache  bool
 	objectLimit        int64
+	memoryReleaser     *memoryReleaser
 
 	GetGVKStopChan func(gvk string) chan struct{}
 }
@@ -212,6 +213,12 @@ func (b *Builder) WithUsingAPIServerCache(u bool) {
 // This is to protect kube-state-metrics from running out of memory if the APIServer has a lot of objects.
 func (b *Builder) WithObjectLimit(l int64) {
 	b.objectLimit = l
+}
+
+// WithReleaseMemoryAfterInitialSync makes the stores return the memory freed
+// after their initial sync to the operating system.
+func (b *Builder) WithReleaseMemoryAfterInitialSync() {
+	b.memoryReleaser = newMemoryReleaser()
 }
 
 // WithFamilyGeneratorFilter configures the family generator filter which decides which
@@ -654,7 +661,7 @@ func (b *Builder) buildStores(
 		store := metricsstore.NewMetricsStore(
 			familyHeaders,
 			composedMetricGenFuncs,
-			b.objectLimitOption(expectedType, objectLimit),
+			b.storeOptions(expectedType, objectLimit)...,
 		)
 		if b.fieldSelectorFilter != "" {
 			klog.InfoS("FieldSelector is used", "fieldSelector", b.fieldSelectorFilter)
@@ -669,7 +676,7 @@ func (b *Builder) buildStores(
 		store := metricsstore.NewMetricsStore(
 			familyHeaders,
 			composedMetricGenFuncs,
-			b.objectLimitOption(expectedType, objectLimit),
+			b.storeOptions(expectedType, objectLimit)...,
 		)
 		if b.fieldSelectorFilter != "" {
 			klog.InfoS("FieldSelector is used", "fieldSelector", b.fieldSelectorFilter)
@@ -714,7 +721,7 @@ func (b *Builder) buildCustomResourceStores(resourceName string,
 		store := metricsstore.NewMetricsStore(
 			familyHeaders,
 			composedMetricGenFuncs,
-			b.objectLimitOption(expectedType, objectLimit),
+			b.storeOptions(expectedType, objectLimit)...,
 		)
 		if b.fieldSelectorFilter != "" {
 			klog.InfoS("FieldSelector is used", "fieldSelector", b.fieldSelectorFilter)
@@ -729,7 +736,7 @@ func (b *Builder) buildCustomResourceStores(resourceName string,
 		store := metricsstore.NewMetricsStore(
 			familyHeaders,
 			composedMetricGenFuncs,
-			b.objectLimitOption(expectedType, objectLimit),
+			b.storeOptions(expectedType, objectLimit)...,
 		)
 		klog.InfoS("FieldSelector is used", "fieldSelector", b.fieldSelectorFilter)
 		listWatcher := listWatchFunc(customResourceClient, ns, b.fieldSelectorFilter)
@@ -750,6 +757,22 @@ func newCRReflectorStopCh(ctx context.Context, gvkStopCh chan struct{}) chan str
 		}
 	}()
 	return stopCh
+}
+
+// storeOptions returns the options of a store the builder creates.
+func (b *Builder) storeOptions(expectedType any, objectLimit int64) []metricsstore.Option {
+	opts := []metricsstore.Option{b.objectLimitOption(expectedType, objectLimit)}
+	if b.memoryReleaser != nil {
+		// Bound here rather than read in the hook: a ConfigureStore callback
+		// can apply WithReleaseMemoryAfterInitialSync again, replacing the
+		// releaser while this store relists.
+		schedule := b.memoryReleaser.schedule
+		// Only the initial sync: a store whose watch keeps failing relists
+		// every few seconds, and would force a GC each time.
+		var once sync.Once
+		opts = append(opts, metricsstore.WithReplaceHook(func() { once.Do(schedule) }))
+	}
+	return opts
 }
 
 // objectLimitOption limits the number of objects a store keeps and counts the

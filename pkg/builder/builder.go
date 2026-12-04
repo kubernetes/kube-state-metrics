@@ -157,3 +157,9 @@ func (b *Builder) BuildStores() [][]cache.Store {
 func (b *Builder) WithGenerateCustomResourceStoresFunc(f ksmtypes.BuildCustomResourceStoresFunc) {
 	b.internal.WithGenerateCustomResourceStoresFunc(f)
 }
+
+// WithReleaseMemoryAfterInitialSync makes the stores return the memory freed
+// after their initial sync to the operating system.
+func (b *Builder) WithReleaseMemoryAfterInitialSync() {
+	b.internal.WithReleaseMemoryAfterInitialSync()
+}

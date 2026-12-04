@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -242,6 +243,27 @@ func TestReplaceRemovesUnlistedObjects(t *testing.T) {
 	want := map[types.UID]struct{}{"keep": {}, "new": {}, "rendered": {}}
 	if !maps.Equal(got, want) {
 		t.Fatalf("expected store keys %v, got %v", want, got)
+	}
+}
+
+// The replace hook runs after every full list, and only then.
+func TestReplaceHook(t *testing.T) {
+	var calls int
+	ms := NewMetricsStore([]string{}, func(_ any) []metric.FamilyInterface { return nil }, WithReplaceHook(func() { calls++ }))
+
+	if err := ms.Add(&v1.Service{UID: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 0 {
+		t.Fatalf("expected no hook call after Add, got %d", calls)
+	}
+	for i := 1; i <= 2; i++ {
+		if err := ms.Replace([]any{&v1.Service{UID: "a"}}, strconv.Itoa(i)); err != nil {
+			t.Fatal(err)
+		}
+		if calls != i {
+			t.Fatalf("expected %d hook calls after %d Replace calls, got %d", i, i, calls)
+		}
 	}
 }
 

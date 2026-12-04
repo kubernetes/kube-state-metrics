@@ -17,7 +17,7 @@ limitations under the License.
 package metricshandler
 
 import (
-	"compress/gzip"
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -27,6 +27,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/klauspost/compress/gzip"
 	"github.com/prometheus/common/expfmt"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -57,6 +58,58 @@ var negotiableFormats = func() []expfmt.Format {
 	}
 }()
 
+// responseBufferSize is the size of the buffer in front of the (possibly
+// gzip-compressed) response. Objects are written one family at a time, mostly
+// a few hundred bytes each, so buffering turns many small writes into few
+// large ones.
+const responseBufferSize = 64 << 10
+
+// gzipLevel is the compression level of gzip responses. On /metrics bodies
+// klauspost/compress at level 2 compresses as well as its default (level 5)
+// in about half the CPU time.
+const gzipLevel = 2
+
+var (
+	// gzipWriterPool reuses gzip writers across scrapes. A writer holds
+	// several hundred KB of compressor state, which would otherwise be
+	// allocated and collected on every scrape.
+	gzipWriterPool = sync.Pool{
+		New: func() any {
+			// NewWriterLevel fails only for a level out of range.
+			gz, _ := gzip.NewWriterLevel(nil, gzipLevel)
+			return gz
+		},
+	}
+	bufWriterPool = sync.Pool{
+		New: func() any { return bufio.NewWriterSize(nil, responseBufferSize) },
+	}
+)
+
+// ctxWriter fails every write once ctx is done. It sits below the response
+// buffer, so a scrape stops within one buffer of the client going away
+// instead of rendering and compressing the rest of the response for nobody.
+// The buffer passes a write larger than itself straight through, so such a
+// write is split into buffer-sized chunks to keep that bound.
+type ctxWriter struct {
+	ctx context.Context
+	w   io.Writer
+}
+
+func (c ctxWriter) Write(p []byte) (n int, err error) {
+	for len(p) > 0 {
+		if err := c.ctx.Err(); err != nil {
+			return n, err
+		}
+		m, err := c.w.Write(p[:min(len(p), responseBufferSize)])
+		n += m
+		if err != nil {
+			return n, err
+		}
+		p = p[m:]
+	}
+	return n, nil
+}
+
 // MetricsHandler is a http.Handler that exposes the main kube-state-metrics
 // /metrics endpoint. It allows concurrent reconfiguration at runtime.
 type MetricsHandler struct {
@@ -66,9 +119,13 @@ type MetricsHandler struct {
 
 	cancel func()
 
-	// mtx protects metricsWriters, curShard, curTotalShards, and storeBuilder config.
-	mtx                *sync.RWMutex
-	metricsWriters     metricsstore.MetricsWriterList
+	// mtx protects metricsWriters, shardingConfigured, curShard, curTotalShards, and storeBuilder config.
+	mtx            *sync.RWMutex
+	metricsWriters metricsstore.MetricsWriterList
+	// shardingConfigured is set once ConfigureSharding has run for the first time.
+	// Until then, e.g. because autosharding could not derive the shard from the
+	// StatefulSet, there is nothing meaningful to serve.
+	shardingConfigured bool
 	curTotalShards     int
 	curShard           int32
 	enableGZIPEncoding bool
@@ -90,7 +147,11 @@ func New(opts *options.Options, kubeClient kubernetes.Interface, storeBuilder ks
 func (m *MetricsHandler) BuildWriters(ctx context.Context) {
 	m.mtx.Lock()
 	defer m.mtx.Unlock()
+	m.buildWritersLocked(ctx)
+}
 
+// buildWritersLocked rebuilds the writers; the caller must hold mtx.
+func (m *MetricsHandler) buildWritersLocked(ctx context.Context) {
 	if m.cancel != nil {
 		m.cancel()
 	}
@@ -100,18 +161,21 @@ func (m *MetricsHandler) BuildWriters(ctx context.Context) {
 }
 
 // ConfigureStore applies storeBuilder configuration under mtx, then rebuilds writers.
+// With autosharding, the rebuild is skipped until sharding is configured, as the
+// builder still carries the static default sharding; ConfigureSharding builds the
+// writers with the applied configuration once the shard is known.
 func (m *MetricsHandler) ConfigureStore(ctx context.Context, configure func(ksmtypes.BuilderInterface) error) error {
-	if configure == nil {
-		m.BuildWriters(ctx)
+	m.mtx.Lock()
+	defer m.mtx.Unlock()
+	if configure != nil {
+		if err := configure(m.storeBuilder); err != nil {
+			return err
+		}
+	}
+	if m.autoSharding() && !m.shardingConfigured {
 		return nil
 	}
-	m.mtx.Lock()
-	err := configure(m.storeBuilder)
-	m.mtx.Unlock()
-	if err != nil {
-		return err
-	}
-	m.BuildWriters(ctx)
+	m.buildWritersLocked(ctx)
 	return nil
 }
 
@@ -119,6 +183,7 @@ func (m *MetricsHandler) ConfigureStore(ctx context.Context, configure func(ksmt
 // concurrently.
 func (m *MetricsHandler) ConfigureSharding(ctx context.Context, shard int32, totalShards int) {
 	m.mtx.Lock()
+	defer m.mtx.Unlock()
 
 	if totalShards != 1 {
 		klog.InfoS("Configuring sharding of this instance to be shard index (zero-indexed) out of total shards", "shard", shard, "totalShards", totalShards)
@@ -126,19 +191,17 @@ func (m *MetricsHandler) ConfigureSharding(ctx context.Context, shard int32, tot
 	m.curShard = shard
 	m.curTotalShards = totalShards
 	m.storeBuilder.WithSharding(shard, totalShards)
-
-	// unlock because BuildWriters will hold a lock again
-	m.mtx.Unlock()
-	m.BuildWriters(ctx)
+	// Build under the same lock that marks sharding as configured, so a scrape
+	// never sees it configured before the writers exist.
+	m.buildWritersLocked(ctx)
+	m.shardingConfigured = true
 }
 
 // Run configures the MetricsHandler's sharding and if autosharding is enabled
 // re-configures sharding on re-sharding events. Run should only be called
 // once.
 func (m *MetricsHandler) Run(ctx context.Context) error {
-	autoSharding := len(m.opts.Pod) > 0 && len(m.opts.Namespace) > 0
-
-	if !autoSharding {
+	if !m.autoSharding() {
 		klog.InfoS("Autosharding disabled")
 		m.ConfigureSharding(ctx, m.opts.Shard, m.opts.TotalShards)
 		// Wait for context to be done, metrics will be served until then.
@@ -148,7 +211,7 @@ func (m *MetricsHandler) Run(ctx context.Context) error {
 
 	klog.InfoS("Autosharding enabled with pod", "pod", klog.KRef(m.opts.Namespace, m.opts.Pod))
 	klog.InfoS("Auto detecting sharding settings")
-	ss, err := detectStatefulSet(m.kubeClient, m.opts.Pod, m.opts.Namespace)
+	ss, err := detectStatefulSet(ctx, m.kubeClient, m.opts.Pod, m.opts.Namespace)
 	if err != nil {
 		return fmt.Errorf("detect StatefulSet: %w", err)
 	}
@@ -221,6 +284,10 @@ func (m *MetricsHandler) Run(ctx context.Context) error {
 	return ctx.Err()
 }
 
+func (m *MetricsHandler) autoSharding() bool {
+	return len(m.opts.Pod) > 0 && len(m.opts.Namespace) > 0
+}
+
 // ServeHTTP implements the http.Handler interface. It writes all generated metrics to the response body.
 // Note that all operations defined within this procedure are performed at every request.
 func (m *MetricsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -232,10 +299,22 @@ func (m *MetricsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// if it is rebuilt mid-response.
 	m.mtx.RLock()
 	writers := m.metricsWriters
+	configured := m.shardingConfigured
 	m.mtx.RUnlock()
 
+	// An empty 200 would be recorded as every series of this instance going
+	// stale; a failed scrape makes the problem visible as up == 0 instead.
+	if !configured {
+		http.Error(w, "metrics are not available yet: sharding is not configured", http.StatusServiceUnavailable)
+		return
+	}
+
 	resHeader := w.Header()
-	var writer io.Writer = w
+	ctx := r.Context()
+	// Every write to the response checks the request's context, also those
+	// of the compressor, which may emit several blocks for one write to it.
+	var out io.Writer = ctxWriter{ctx: ctx, w: w}
+	var gz *gzip.Writer
 
 	contentType := expfmt.NegotiateAccept(r.Header, negotiableFormats...)
 
@@ -253,7 +332,10 @@ func (m *MetricsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		for part := range strings.SplitSeq(reqHeader, ",") {
 			part = strings.TrimSpace(part)
 			if part == "gzip" || strings.HasPrefix(part, "gzip;") {
-				writer = gzip.NewWriter(writer)
+				gz = gzipWriterPool.Get().(*gzip.Writer)
+				gz.Reset(out)
+				// Also check before compressing, not to compress for nobody.
+				out = ctxWriter{ctx: ctx, w: gz}
 				resHeader.Set("Content-Encoding", "gzip")
 				// Stop at the first match, as the upstream implementation does.
 				// Wrapping twice would leave the inner writer unclosed, so its
@@ -262,6 +344,18 @@ func (m *MetricsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+
+	writer := bufWriterPool.Get().(*bufio.Writer)
+	writer.Reset(out)
+	defer func() {
+		// Drop the references to the response before pooling the writers.
+		writer.Reset(nil)
+		bufWriterPool.Put(writer)
+		if gz != nil {
+			gz.Reset(io.Discard)
+			gzipWriterPool.Put(gz)
+		}
+	}()
 
 	requestedResources := parseResources(r.URL.Query()["resources"])
 	excludedResources := parseResources(r.URL.Query()["exclude_resources"])
@@ -291,28 +385,45 @@ func (m *MetricsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	sanitizedWriters := metricsstore.SanitizeHeaders(contentType, activeWriters)
 
+	// A failed write leaves the buffered writer failing every later write,
+	// so the first error ends the response.
 	for _, w := range sanitizedWriters {
-		err := w.WriteAll(writer)
-		if err != nil {
-			klog.ErrorS(err, "Failed to write metrics")
+		if err := w.WriteAll(writer); err != nil {
+			logWriteError(ctx, err, "Failed to write metrics")
+			return
 		}
 	}
 
 	// OpenMetrics spec requires that we end with an EOF directive.
 	if contentType.FormatType() == expfmt.TypeOpenMetrics {
-		_, err := writer.Write([]byte("# EOF\n"))
-		if err != nil {
-			klog.ErrorS(err, "Failed to write EOF directive")
+		if _, err := writer.WriteString("# EOF\n"); err != nil {
+			logWriteError(ctx, err, "Failed to write EOF directive")
+			return
 		}
 	}
 
+	if err := writer.Flush(); err != nil {
+		logWriteError(ctx, err, "Failed to write metrics")
+		return
+	}
+
 	// In case we gzipped the response, we have to close the writer.
-	if closer, ok := writer.(io.Closer); ok {
-		err := closer.Close()
-		if err != nil {
-			klog.ErrorS(err, "Failed to close the writer")
+	if gz != nil {
+		if err := gz.Close(); err != nil {
+			logWriteError(ctx, err, "Failed to close the writer")
 		}
 	}
+}
+
+// logWriteError logs a failure to write the response. A request that was
+// cancelled, typically because the client went away or its scrape timed out,
+// is expected and only logged at a higher verbosity.
+func logWriteError(ctx context.Context, err error, msg string) {
+	if ctx.Err() != nil {
+		klog.V(2).InfoS("Stopped writing metrics, the request was cancelled", "reason", context.Cause(ctx))
+		return
+	}
+	klog.ErrorS(err, msg)
 }
 
 func parseResources(params []string) map[string]struct{} {
@@ -356,8 +467,8 @@ func detectNominalFromPod(statefulSetName, podName string) (int32, error) {
 	return int32(nominal), nil //nolint:gosec
 }
 
-func detectStatefulSet(kubeClient kubernetes.Interface, podName, namespaceName string) (*appsv1.StatefulSet, error) {
-	p, err := kubeClient.CoreV1().Pods(namespaceName).Get(context.TODO(), podName, metav1.GetOptions{})
+func detectStatefulSet(ctx context.Context, kubeClient kubernetes.Interface, podName, namespaceName string) (*appsv1.StatefulSet, error) {
+	p, err := kubeClient.CoreV1().Pods(namespaceName).Get(ctx, podName, metav1.GetOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("retrieve pod %s for sharding: %w", podName, err)
 	}
@@ -368,7 +479,7 @@ func detectStatefulSet(kubeClient kubernetes.Interface, podName, namespaceName s
 			continue
 		}
 
-		ss, err := kubeClient.AppsV1().StatefulSets(namespaceName).Get(context.TODO(), o.Name, metav1.GetOptions{})
+		ss, err := kubeClient.AppsV1().StatefulSets(namespaceName).Get(ctx, o.Name, metav1.GetOptions{})
 		if err != nil {
 			return nil, fmt.Errorf("retrieve shard's StatefulSet: %s/%s: %w", namespaceName, o.Name, err)
 		}

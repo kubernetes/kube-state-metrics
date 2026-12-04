@@ -21,6 +21,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -244,6 +246,27 @@ func TestReplaceRemovesUnlistedObjects(t *testing.T) {
 	}
 }
 
+// The replace hook runs after every full list, and only then.
+func TestReplaceHook(t *testing.T) {
+	var calls int
+	ms := NewMetricsStore([]string{}, func(_ any) []metric.FamilyInterface { return nil }, WithReplaceHook(func() { calls++ }))
+
+	if err := ms.Add(&v1.Service{UID: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 0 {
+		t.Fatalf("expected no hook call after Add, got %d", calls)
+	}
+	for i := 1; i <= 2; i++ {
+		if err := ms.Replace([]any{&v1.Service{UID: "a"}}, strconv.Itoa(i)); err != nil {
+			t.Fatal(err)
+		}
+		if calls != i {
+			t.Fatalf("expected %d hook calls after %d Replace calls, got %d", i, i, calls)
+		}
+	}
+}
+
 // A relist of unchanged objects must never expose a partially filled store to
 // a concurrent scrape. The metrics generator runs inside Replace for every
 // object, so counting the store from there checks each intermediate state.
@@ -343,6 +366,221 @@ func BenchmarkAdd(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		if err := store.Add(svc); err != nil {
 			b.Fatal(err)
+		}
+	}
+}
+
+// storedUIDs returns the sorted UIDs of the objects in the store.
+func storedUIDs(ms *MetricsStore) []string {
+	var uids []string
+	ms.metrics.Range(func(k, _ any) bool {
+		uids = append(uids, string(k.(types.UID)))
+		return true
+	})
+	slices.Sort(uids)
+	return uids
+}
+
+func TestMetricsStoreObjectLimit(t *testing.T) {
+	genFunc := func(obj any) []metric.FamilyInterface {
+		o, err := meta.Accessor(obj)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return []metric.FamilyInterface{&metric.Family{
+			Name: "kube_service_info",
+			Metrics: []*metric.Metric{{
+				LabelKeys:   []string{"uid", "resource_version"},
+				LabelValues: []string{string(o.GetUID()), o.GetResourceVersion()},
+				Value:       1,
+			}},
+		}}
+	}
+	service := func(id, rv string) *v1.Service {
+		return &v1.Service{ObjectMeta: metav1.ObjectMeta{Name: id, Namespace: "default", UID: types.UID(id), ResourceVersion: rv}}
+	}
+	dropped := 0
+	ms := NewMetricsStore([]string{"Information about service."}, genFunc, WithObjectLimit(2, func() { dropped++ }))
+
+	// The initial list is capped.
+	if err := ms.Replace([]any{service("a", "1"), service("b", "1"), service("c", "1")}, "1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := storedUIDs(ms); !slices.Equal(got, []string{"a", "b"}) {
+		t.Fatalf("after Replace: got %v, want [a b]", got)
+	}
+
+	// New objects from the watch are not stored once the limit is reached, and
+	// neither are updates to objects that were dropped.
+	for _, obj := range []*v1.Service{service("d", "2"), service("c", "2")} {
+		if err := ms.Add(obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := ms.Update(service("c", "3")); err != nil {
+		t.Fatal(err)
+	}
+	if got := storedUIDs(ms); !slices.Equal(got, []string{"a", "b"}) {
+		t.Fatalf("after watch events: got %v, want [a b]", got)
+	}
+	if dropped != 4 {
+		t.Fatalf("got %d dropped events, want 4", dropped)
+	}
+
+	// Updates to stored objects are still applied.
+	if err := ms.Update(service("a", "4")); err != nil {
+		t.Fatal(err)
+	}
+	var buf strings.Builder
+	if err := NewMetricsWriter("services", ms).WriteAll(&buf); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), `uid="a",resource_version="4"`) {
+		t.Fatalf("update to stored object not applied:\n%s", buf.String())
+	}
+
+	// Deleting an object frees a slot for a new one.
+	if err := ms.Delete(service("b", "5")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.Add(service("d", "6")); err != nil {
+		t.Fatal(err)
+	}
+	if got := storedUIDs(ms); !slices.Equal(got, []string{"a", "d"}) {
+		t.Fatalf("after Delete and Add: got %v, want [a d]", got)
+	}
+
+	// Deleting an object that was never stored does not free a slot.
+	if err := ms.Delete(service("c", "7")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.Add(service("e", "8")); err != nil {
+		t.Fatal(err)
+	}
+	if got := storedUIDs(ms); !slices.Equal(got, []string{"a", "d"}) {
+		t.Fatalf("after deleting a dropped object: got %v, want [a d]", got)
+	}
+}
+
+// An object listed twice takes one slot of the limit, although it is only
+// stored once it has been rendered.
+func TestReplaceObjectLimitDuplicateUID(t *testing.T) {
+	var dropped int
+	ms := NewMetricsStore([]string{}, func(any) []metric.FamilyInterface { return nil }, WithObjectLimit(2, func() { dropped++ }))
+
+	list := []any{&v1.Service{UID: "a"}, &v1.Service{UID: "a"}, &v1.Service{UID: "b"}}
+	if err := ms.Replace(list, "1"); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := storedUIDs(ms); !slices.Equal(got, []string{"a", "b"}) {
+		t.Fatalf("expected store keys [a b], got %v", got)
+	}
+	if n := ms.objectCount; n != 2 {
+		t.Fatalf("expected an object count of 2, got %d", n)
+	}
+	if dropped != 0 {
+		t.Fatalf("expected no dropped object, got %d", dropped)
+	}
+}
+
+// A relist frees the slots of the objects it no longer contains before it
+// admits new ones, so the limit holds the listed objects that were kept.
+func TestReplaceObjectLimitAfterChurn(t *testing.T) {
+	var dropped int
+	ms := NewMetricsStore([]string{}, func(any) []metric.FamilyInterface { return nil }, WithObjectLimit(2, func() { dropped++ }))
+
+	for _, uid := range []types.UID{"a", "b"} {
+		if err := ms.Add(&v1.Service{UID: uid}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list := []any{&v1.Service{UID: "b"}, &v1.Service{UID: "c"}, &v1.Service{UID: "d"}}
+	if err := ms.Replace(list, "1"); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := storedUIDs(ms); !slices.Equal(got, []string{"b", "c"}) {
+		t.Fatalf("expected store keys [b c], got %v", got)
+	}
+	if n := ms.objectCount; n != 2 {
+		t.Fatalf("expected an object count of 2, got %d", n)
+	}
+	if dropped != 1 {
+		t.Fatalf("expected 1 dropped object, got %d", dropped)
+	}
+}
+
+// barrierGenFunc returns a generate function whose calls each wait until n
+// calls are running at the same time, or fail the test after a timeout. It
+// only completes if the store renders at least n objects in parallel.
+func barrierGenFunc(t *testing.T, n int64) func(any) []metric.FamilyInterface {
+	var running atomic.Int64
+	return func(obj any) []metric.FamilyInterface {
+		running.Add(1)
+		if err := wait.PollUntilContextTimeout(context.Background(), time.Millisecond, 5*time.Second, true, func(context.Context) (bool, error) {
+			return running.Load() >= n, nil
+		}); err != nil {
+			t.Errorf("expected %d objects to be rendered in parallel", n)
+		}
+		o, _ := meta.Accessor(obj)
+		return []metric.FamilyInterface{&metric.Family{
+			Name: "kube_test_info",
+			Metrics: []*metric.Metric{{
+				LabelKeys:   []string{"uid"},
+				LabelValues: []string{string(o.GetUID())},
+				Value:       1,
+			}},
+		}}
+	}
+}
+
+func TestReplaceRendersInParallel(t *testing.T) {
+	if cap(renderSlots) < 2 {
+		t.Skip("needs GOMAXPROCS >= 2")
+	}
+	ms := NewMetricsStore([]string{"Test info."}, barrierGenFunc(t, 2))
+
+	list := []any{&v1.Service{UID: "a"}, &v1.Service{UID: "b"}, &v1.Service{UID: "c"}}
+	if err := ms.Replace(list, "1"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := storedUIDs(ms), []string{"a", "b", "c"}; !slices.Equal(got, want) {
+		t.Errorf("stored %v, want %v", got, want)
+	}
+}
+
+// During a WatchList initial sync, Transformer hands objects to the workers
+// and returns, so the reflector can decode the next object meanwhile.
+func TestTransformerRendersInParallel(t *testing.T) {
+	if cap(renderSlots) < 2 {
+		t.Skip("needs GOMAXPROCS >= 2")
+	}
+	ms := NewMetricsStore([]string{"Test info."}, barrierGenFunc(t, 2))
+	transform := ms.Transformer()
+
+	var list []any
+	for _, uid := range []types.UID{"a", "b"} {
+		r, err := transform(&v1.Service{UID: uid})
+		if err != nil {
+			t.Fatal(err)
+		}
+		list = append(list, r)
+	}
+	if err := ms.Replace(list, "1"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := storedUIDs(ms), []string{"a", "b"}; !slices.Equal(got, want) {
+		t.Errorf("stored %v, want %v", got, want)
+	}
+
+	out := strings.Builder{}
+	if err := NewMetricsWriter("test", ms).WriteAll(&out); err != nil {
+		t.Fatal(err)
+	}
+	for _, uid := range []string{"a", "b"} {
+		if !strings.Contains(out.String(), `uid="`+uid+`"`) {
+			t.Errorf("expected the metric of %s to be written, got %q", uid, out.String())
 		}
 	}
 }

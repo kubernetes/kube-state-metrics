@@ -35,6 +35,11 @@ func TestPodStore(t *testing.T) {
 	startTime := 1501569018
 	metav1StartTime := metav1.Unix(int64(startTime), 0)
 	restartPolicyAlways := v1.ContainerRestartPolicyAlways
+	// The kubelet reports a terminated state without timestamps when it lost
+	// track of a container.
+	unknownTerminated := v1.ContainerState{
+		Terminated: &v1.ContainerStateTerminated{Reason: "ContainerStatusUnknown", ExitCode: 137},
+	}
 
 	cases := []generateMetricsTestCase{
 		{
@@ -862,6 +867,46 @@ func TestPodStore(t *testing.T) {
 			},
 		},
 		{
+			// Unset timestamps must not be emitted as year 1.
+			Obj: &v1.Pod{
+				Name:      "pod_unknown",
+				Namespace: "ns",
+				UID:       "uid_unknown",
+				Status: v1.PodStatus{
+					ContainerStatuses: []v1.ContainerStatus{
+						{
+							Name:                 "container",
+							State:                unknownTerminated,
+							LastTerminationState: unknownTerminated,
+						},
+					},
+					InitContainerStatuses: []v1.ContainerStatus{
+						{
+							Name:                 "init",
+							State:                unknownTerminated,
+							LastTerminationState: unknownTerminated,
+						},
+					},
+				},
+			},
+			Want: `
+				# HELP kube_pod_container_state_started [STABLE] Start time in unix timestamp for a pod container.
+				# HELP kube_pod_container_status_last_terminated_timestamp Last terminated time for a pod container in unix timestamp.
+				# HELP kube_pod_init_container_state_started Start time in unix timestamp for a pod init container.
+				# HELP kube_pod_init_container_status_last_terminated_timestamp Last terminated time for a pod init container in unix timestamp.
+				# TYPE kube_pod_container_state_started gauge
+				# TYPE kube_pod_container_status_last_terminated_timestamp gauge
+				# TYPE kube_pod_init_container_state_started gauge
+				# TYPE kube_pod_init_container_status_last_terminated_timestamp gauge
+			`,
+			MetricNames: []string{
+				"kube_pod_container_state_started",
+				"kube_pod_container_status_last_terminated_timestamp",
+				"kube_pod_init_container_state_started",
+				"kube_pod_init_container_status_last_terminated_timestamp",
+			},
+		},
+		{
 			Obj: &v1.Pod{
 				Name:      "pod4",
 				Namespace: "ns4",
@@ -1336,6 +1381,23 @@ func TestPodStore(t *testing.T) {
 				# HELP kube_pod_status_reason The pod status reasons
 				# TYPE kube_pod_status_reason gauge
 				kube_pod_status_reason{namespace="ns4",pod="pod4",reason="OutOfmemory",uid="uid4"} 1
+`,
+			MetricNames: []string{"kube_pod_status_reason"},
+		},
+		{
+			Obj: &v1.Pod{
+				Name:      "pod4",
+				Namespace: "ns4",
+				UID:       "uid4",
+				Status: v1.PodStatus{
+					Phase:  v1.PodFailed,
+					Reason: "TopologyAffinityError",
+				},
+			},
+			Want: `
+				# HELP kube_pod_status_reason The pod status reasons
+				# TYPE kube_pod_status_reason gauge
+				kube_pod_status_reason{namespace="ns4",pod="pod4",reason="TopologyAffinityError",uid="uid4"} 1
 `,
 			MetricNames: []string{"kube_pod_status_reason"},
 		},
@@ -1884,16 +1946,16 @@ func TestPodStore(t *testing.T) {
 				kube_pod_container_resource_requests{container="pod1_con1",namespace="ns1",node="",pod="pod1",resource="storage",unit="byte",uid="uid1"} 4e+08
 				kube_pod_container_resource_requests{container="pod1_con2",namespace="ns1",node="",pod="pod1",resource="cpu",unit="core",uid="uid1"} 0.3
 				kube_pod_container_resource_requests{container="pod1_con2",namespace="ns1",node="",pod="pod1",resource="memory",unit="byte",uid="uid1"} 2e+08
-				kube_pod_init_container_resource_limits{container="pod1_initcon1",namespace="ns1",node="",pod="pod1",resource="cpu",unit="core",uid="uid1"} 0.2
-				kube_pod_init_container_resource_limits{container="pod1_initcon1",namespace="ns1",node="",pod="pod1",resource="ephemeral_storage",unit="byte",uid="uid1"} 3e+08
-				kube_pod_init_container_resource_limits{container="pod1_initcon1",namespace="ns1",node="",pod="pod1",resource="memory",unit="byte",uid="uid1"} 1e+08
-				kube_pod_init_container_resource_limits{container="pod1_initcon1",namespace="ns1",node="",pod="pod1",resource="nvidia_com_gpu",unit="integer",uid="uid1"} 1
-				kube_pod_init_container_resource_limits{container="pod1_initcon1",namespace="ns1",node="",pod="pod1",resource="storage",unit="byte",uid="uid1"} 4e+08
-				kube_pod_init_container_resource_requests{container="pod1_initcon1",namespace="ns1",node="",pod="pod1",resource="cpu",unit="core",uid="uid1"} 0.2
-				kube_pod_init_container_resource_requests{container="pod1_initcon1",namespace="ns1",node="",pod="pod1",resource="ephemeral_storage",unit="byte",uid="uid1"} 3e+08
-				kube_pod_init_container_resource_requests{container="pod1_initcon1",namespace="ns1",node="",pod="pod1",resource="memory",unit="byte",uid="uid1"} 1e+08
-				kube_pod_init_container_resource_requests{container="pod1_initcon1",namespace="ns1",node="",pod="pod1",resource="nvidia_com_gpu",unit="integer",uid="uid1"} 1
-				kube_pod_init_container_resource_requests{container="pod1_initcon1",namespace="ns1",node="",pod="pod1",resource="storage",unit="byte",uid="uid1"} 4e+08
+				kube_pod_init_container_resource_limits{container="pod1_initcon1",namespace="ns1",pod="pod1",resource="cpu",unit="core",uid="uid1"} 0.2
+				kube_pod_init_container_resource_limits{container="pod1_initcon1",namespace="ns1",pod="pod1",resource="ephemeral_storage",unit="byte",uid="uid1"} 3e+08
+				kube_pod_init_container_resource_limits{container="pod1_initcon1",namespace="ns1",pod="pod1",resource="memory",unit="byte",uid="uid1"} 1e+08
+				kube_pod_init_container_resource_limits{container="pod1_initcon1",namespace="ns1",pod="pod1",resource="nvidia_com_gpu",unit="integer",uid="uid1"} 1
+				kube_pod_init_container_resource_limits{container="pod1_initcon1",namespace="ns1",pod="pod1",resource="storage",unit="byte",uid="uid1"} 4e+08
+				kube_pod_init_container_resource_requests{container="pod1_initcon1",namespace="ns1",pod="pod1",resource="cpu",unit="core",uid="uid1"} 0.2
+				kube_pod_init_container_resource_requests{container="pod1_initcon1",namespace="ns1",pod="pod1",resource="ephemeral_storage",unit="byte",uid="uid1"} 3e+08
+				kube_pod_init_container_resource_requests{container="pod1_initcon1",namespace="ns1",pod="pod1",resource="memory",unit="byte",uid="uid1"} 1e+08
+				kube_pod_init_container_resource_requests{container="pod1_initcon1",namespace="ns1",pod="pod1",resource="nvidia_com_gpu",unit="integer",uid="uid1"} 1
+				kube_pod_init_container_resource_requests{container="pod1_initcon1",namespace="ns1",pod="pod1",resource="storage",unit="byte",uid="uid1"} 4e+08
 			`,
 			MetricNames: []string{
 				"kube_pod_container_resource_requests",
@@ -1964,10 +2026,10 @@ func TestPodStore(t *testing.T) {
 				# HELP kube_pod_init_container_resource_requests The number of requested request resource by an init container.
 				# TYPE kube_pod_init_container_resource_limits gauge
 				# TYPE kube_pod_init_container_resource_requests gauge
-				kube_pod_init_container_resource_limits{container="pod2_initcon1",namespace="ns2",node="",pod="pod2",resource="cpu",uid="uid2",unit="core"} 0.4
-				kube_pod_init_container_resource_limits{container="pod2_initcon1",namespace="ns2",node="",pod="pod2",resource="memory",uid="uid2",unit="byte"} 3e+08
-				kube_pod_init_container_resource_requests{container="pod2_initcon1",namespace="ns2",node="",pod="pod2",resource="cpu",uid="uid2",unit="core"} 0.4
-				kube_pod_init_container_resource_requests{container="pod2_initcon1",namespace="ns2",node="",pod="pod2",resource="memory",uid="uid2",unit="byte"} 3e+08
+				kube_pod_init_container_resource_limits{container="pod2_initcon1",namespace="ns2",pod="pod2",resource="cpu",uid="uid2",unit="core"} 0.4
+				kube_pod_init_container_resource_limits{container="pod2_initcon1",namespace="ns2",pod="pod2",resource="memory",uid="uid2",unit="byte"} 3e+08
+				kube_pod_init_container_resource_requests{container="pod2_initcon1",namespace="ns2",pod="pod2",resource="cpu",uid="uid2",unit="core"} 0.4
+				kube_pod_init_container_resource_requests{container="pod2_initcon1",namespace="ns2",pod="pod2",resource="memory",uid="uid2",unit="byte"} 3e+08
 			`,
 			MetricNames: []string{
 				"kube_pod_init_container_resource_limits",
@@ -2364,18 +2426,15 @@ func TestPodStore(t *testing.T) {
 	for i, c := range cases {
 		c.Func = generator.ComposeMetricGenFuncs(podMetricFamilies(c.AllowAnnotationsList, c.AllowLabelsList))
 		c.Headers = generator.ExtractMetricFamilyHeaders(podMetricFamilies(c.AllowAnnotationsList, c.AllowLabelsList))
+		c.FamilyGens = podMetricFamilies(c.AllowAnnotationsList, c.AllowLabelsList)
 		if err := c.run(); err != nil {
 			t.Errorf("unexpected collecting result in %vth run:\n%s", i, err)
 		}
 	}
 }
 
-func BenchmarkPodStore(b *testing.B) {
-	b.ReportAllocs()
-
-	f := generator.ComposeMetricGenFuncs(podMetricFamilies(nil, nil))
-
-	pod := &v1.Pod{
+func benchmarkPod() *v1.Pod {
+	return &v1.Pod{
 		Name:      "pod1",
 		Namespace: "ns1",
 		UID:       "uid1",
@@ -2460,12 +2519,36 @@ func BenchmarkPodStore(b *testing.B) {
 			},
 		},
 	}
+}
+
+func BenchmarkPodStore(b *testing.B) {
+	b.ReportAllocs()
+
+	f := generator.ComposeMetricGenFuncs(podMetricFamilies(nil, nil))
+	pod := benchmarkPod()
 
 	expectedFamilies := 60
 	for n := 0; n < b.N; n++ {
 		families := f(pod)
 		if len(families) != expectedFamilies {
 			b.Fatalf("expected %d but got %v", expectedFamilies, len(families))
+		}
+	}
+}
+
+// BenchmarkPodStoreRender generates and renders the families of a pod, as the
+// store does on every event.
+func BenchmarkPodStoreRender(b *testing.B) {
+	b.ReportAllocs()
+
+	f := generator.ComposeMetricGenFuncs(podMetricFamilies(nil, nil))
+	pod := benchmarkPod()
+
+	var buf []byte
+	for b.Loop() {
+		buf = buf[:0]
+		for _, family := range f(pod) {
+			buf = family.(interface{ AppendBytes([]byte) []byte }).AppendBytes(buf)
 		}
 	}
 }

@@ -311,6 +311,8 @@ spec:
               fieldPath: spec.nodeName
 ```
 
+These pods only need to list and watch pods, so the [daemonset sharding example](./examples/daemonsetsharding) runs them, and the deployment for unassigned pods below, under a dedicated `kube-state-metrics-shard` ServiceAccount whose ClusterRole only allows listing and watching pods, plus the token and subject access reviews needed for `--auth-filter`.
+
 To track metrics for unassigned pods, you need to add an additional deployment and set `--track-unscheduled-pods`, as shown in the following example:
 
 ```yaml
@@ -399,6 +401,17 @@ The following healthcheck endpoints are available (`self` refers to the telemetr
 * `/readyz` (exposed on `self`): Returns a 200 status code if the application is ready to accept requests and expose metrics. We recommend using this for the readiness probe.
 
 Note that it is discouraged to use the telemetry metrics endpoint for any probe when proxying the exposition data.
+
+#### Graceful shutdown
+
+On `SIGTERM`, kube-state-metrics first keeps serving for `--shutdown-delay`
+(default `0s`), so that Prometheus' service discovery stops scraping the pod
+before it goes away. It then stops accepting connections, gives in-flight
+scrapes up to 3 seconds to finish, and only then stops its informers. The
+delay is off by default; a few seconds, for example `--shutdown-delay=5s`,
+is usually enough. Keep the delay plus those 3 seconds below the pod's
+`terminationGracePeriodSeconds` (30 seconds by default). Configuration
+reloads do not wait for the delay.
 
 #### Limited privileges environment
 

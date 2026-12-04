@@ -19,6 +19,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -34,6 +35,7 @@ import (
 
 	"k8s.io/kube-state-metrics/v2/pkg/optin"
 
+	"github.com/KimMachineGun/automemlimit/memlimit"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/exporter-toolkit/web"
 	v1 "k8s.io/api/core/v1"
@@ -1190,6 +1192,27 @@ func TestConfigureResourcesAndMetrics_InvalidYAML(t *testing.T) {
 	}
 }
 
+// TestRunKubeStateMetricsMalformedConfigReturnsOnCancel verifies that a run
+// waiting on a malformed config file returns once its context is cancelled
+// instead of continuing startup alongside the run that replaces it.
+func TestRunKubeStateMetricsMalformedConfigReturnsOnCancel(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(configPath, []byte("invalid: [unclosed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opts := options.NewOptions()
+	opts.Config = configPath
+	// Continuing startup would fail here, so reaching it surfaces as an error.
+	opts.Kubeconfig = filepath.Join(t.TempDir(), "missing-kubeconfig")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if err := RunKubeStateMetrics(ctx, opts); err != nil {
+		t.Fatalf("expected the cancelled run to return without error, got: %v", err)
+	}
+}
+
 func TestResolveCustomResourceConfig(t *testing.T) {
 	validCRSConfig := `
 kind: CustomResourceStateMetrics
@@ -1341,5 +1364,67 @@ func TestConfigReloadStartsFromBaseline(t *testing.T) {
 	}
 	if len(base.AnnotationsAllowList) != 0 || len(base.Namespaces) != 0 {
 		t.Fatalf("baseline options were modified: annotations=%v namespaces=%v", base.AnnotationsAllowList, base.Namespaces)
+	}
+}
+
+func TestCgroupLimitWithFallback(t *testing.T) {
+	errRead := errors.New("read failed")
+	type result struct {
+		limit uint64
+		err   error
+	}
+	// Each step is one provider call, as at startup and then on every refresh.
+	steps := []struct {
+		name   string
+		cgroup result
+		want   result
+	}{
+		{name: "error before any cgroup limit falls back", cgroup: result{err: errRead}, want: result{limit: 1000}},
+		{name: "cgroup limit is used", cgroup: result{limit: 100}, want: result{limit: 100}},
+		{name: "error after a cgroup limit is returned", cgroup: result{err: errRead}, want: result{err: errRead}},
+		{name: "no cgroup limit falls back", cgroup: result{err: memlimit.ErrNoLimit}, want: result{limit: 1000}},
+	}
+
+	var cgroup result
+	provider := cgroupLimitWithFallback(
+		func() (uint64, error) { return cgroup.limit, cgroup.err },
+		func() (uint64, error) { return 1000, nil },
+	)
+	for _, s := range steps {
+		cgroup = s.cgroup
+		limit, err := provider()
+		if limit != s.want.limit || !errors.Is(err, s.want.err) {
+			t.Fatalf("%s: got (%d, %v), want (%d, %v)", s.name, limit, err, s.want.limit, s.want.err)
+		}
+	}
+}
+
+func TestShutdownDelaySkippedOnReload(t *testing.T) {
+	const delay = 5 * time.Second
+
+	running, stop := context.WithCancel(context.Background())
+	defer stop()
+	terminated, terminate := context.WithCancel(context.Background())
+	terminate()
+	reloaded, reload := context.WithCancelCause(context.Background())
+	reload(ErrConfigReload)
+	wrapped, cancelWrapped := context.WithCancelCause(context.Background())
+	cancelWrapped(fmt.Errorf("restart: %w", ErrConfigReload))
+
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		want time.Duration
+	}{
+		{"running", running, delay},
+		{"terminated", terminated, delay},
+		{"reloaded", reloaded, 0},
+		{"reload cause wrapped", wrapped, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := shutdownDelay(tc.ctx, delay); got != tc.want {
+				t.Fatalf("shutdownDelay() = %s, want %s", got, tc.want)
+			}
+		})
 	}
 }

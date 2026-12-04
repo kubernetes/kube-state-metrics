@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	robfigcron "github.com/robfig/cron/v3"
 	batchv1 "k8s.io/api/batch/v1"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -525,6 +526,7 @@ func TestCronJobStore(t *testing.T) {
 	for i, c := range cases {
 		c.Func = generator.ComposeMetricGenFuncs(cronJobMetricFamilies(c.AllowAnnotationsList, c.AllowLabelsList))
 		c.Headers = generator.ExtractMetricFamilyHeaders(cronJobMetricFamilies(c.AllowAnnotationsList, c.AllowLabelsList))
+		c.FamilyGens = cronJobMetricFamilies(c.AllowAnnotationsList, c.AllowLabelsList)
 		if err := c.run(); err != nil {
 			t.Errorf("unexpected collecting result in %vth run:\n%s", i, err)
 		}
@@ -539,6 +541,7 @@ func TestGetNextScheduledTime(t *testing.T) {
 		createdTime      metav1.Time
 		timeZone         string
 		expected         time.Time
+		wantErr          bool
 	}{
 		{
 			schedule:         "0 */6 * * *",
@@ -554,15 +557,56 @@ func TestGetNextScheduledTime(t *testing.T) {
 			timeZone:         TimeZone,
 			expected:         ActiveRunningCronJob1LastScheduleTime.Add(time.Second*4 + time.Minute*25 + time.Hour*5),
 		},
+		{
+			// 2100 is not a leap year, so the next Feb 29 after 2096-03-01 is outside the search window.
+			schedule:         "0 0 29 2 *",
+			lastScheduleTime: metav1.Time{Time: time.Date(2096, time.March, 1, 0, 0, 0, 0, time.UTC)},
+			createdTime:      metav1.Time{Time: time.Date(2096, time.March, 1, 0, 0, 0, 0, time.UTC)},
+			timeZone:         "UTC",
+			wantErr:          true,
+		},
 	}
 
 	for _, test := range testCases {
-		actual, _ := getNextScheduledTime(test.schedule, &test.lastScheduleTime, test.createdTime, &test.timeZone) // #nosec G601
+		actual, err := getNextScheduledTime(test.schedule, &test.lastScheduleTime, test.createdTime, &test.timeZone) // #nosec G601
+		if (err != nil) != test.wantErr {
+			t.Fatalf("%v: got error %v, wantErr %v", test.schedule, err, test.wantErr)
+		}
 		if !actual.Equal(test.expected) {
 			t.Fatalf("%v: expected %v, actual %v", test.schedule, test.expected, actual)
 		}
 	}
+}
 
+// TestParseScheduleRobfigCompat verifies that schedules are parsed and
+// scheduled like robfig/cron/v3, which the Kubernetes CronJob controller uses.
+func TestParseScheduleRobfigCompat(t *testing.T) {
+	from := time.Date(2018, 3, 11, 4, 34, 56, 0, time.UTC)
+	timeZone := "UTC"
+
+	testCases := []struct {
+		schedule string
+		expected time.Time
+	}{
+		// A step at or above the range size selects only the range start.
+		{schedule: "*/120 4-22 * * *", expected: time.Date(2018, 3, 11, 5, 0, 0, 0, time.UTC)},
+		// A restricted day of month and day of week match either, not both.
+		{schedule: "0 1 */32,1-7 * 3", expected: time.Date(2018, 3, 14, 1, 0, 0, 0, time.UTC)},
+		// A day-of-week step runs up to Saturday and does not wrap to Sunday.
+		{schedule: "0 5 * * 5/2", expected: time.Date(2018, 3, 16, 5, 0, 0, 0, time.UTC)},
+		// An interval below one second rounds up to one second.
+		{schedule: "@every 500ms", expected: from.Add(time.Second)},
+	}
+
+	for _, tc := range testCases {
+		sched, err := parseSchedule(tc.schedule, &timeZone)
+		if err != nil {
+			t.Fatalf("%q: unexpected error: %v", tc.schedule, err)
+		}
+		if actual := sched.Next(from); !actual.Equal(tc.expected) {
+			t.Errorf("%q: expected %v, actual %v", tc.schedule, tc.expected, actual)
+		}
+	}
 }
 
 func TestCronJobStoreScheduleParsing(t *testing.T) {
@@ -605,8 +649,8 @@ func TestCronJobStoreScheduleParsing(t *testing.T) {
 			MetricNames: []string{"kube_cronjob_next_schedule_time", "kube_cronjob_schedule_invalid", "kube_cronjob_status_last_schedule_time"},
 		},
 		{
-			// Unparseable schedule (step >= range size): next_schedule_time omitted, schedule_invalid emitted, no panic.
-			Obj: newCronJob("UnparseableScheduleCronJob", "*/120 4-22 * * *"),
+			// Unparseable schedule (value above the field maximum): next_schedule_time omitted, schedule_invalid emitted, no panic.
+			Obj: newCronJob("UnparseableScheduleCronJob", "60 * * * *"),
 			Want: `
 				# HELP kube_cronjob_next_schedule_time [STABLE] Next time the cronjob should be scheduled. The time after lastScheduleTime, or after the cron job's creation time if it's never been scheduled. Use this to determine if the job is delayed.
 				# TYPE kube_cronjob_next_schedule_time gauge
@@ -620,8 +664,8 @@ func TestCronJobStoreScheduleParsing(t *testing.T) {
 			MetricNames: []string{"kube_cronjob_next_schedule_time", "kube_cronjob_schedule_invalid", "kube_cronjob_status_last_schedule_time"},
 		},
 		{
-			// Unparseable schedule (list with out-of-range step): next_schedule_time omitted, schedule_invalid emitted, no panic.
-			Obj: newCronJob("UnparseableScheduleCronJob", "0 1 */32,1-7 * 3"),
+			// Unparseable schedule (zero step): next_schedule_time omitted, schedule_invalid emitted, no panic.
+			Obj: newCronJob("UnparseableScheduleCronJob", "*/0 * * * *"),
 			Want: `
 				# HELP kube_cronjob_next_schedule_time [STABLE] Next time the cronjob should be scheduled. The time after lastScheduleTime, or after the cron job's creation time if it's never been scheduled. Use this to determine if the job is delayed.
 				# TYPE kube_cronjob_next_schedule_time gauge
@@ -631,6 +675,22 @@ func TestCronJobStoreScheduleParsing(t *testing.T) {
 				# HELP kube_cronjob_schedule_invalid Emitted with value 1 for cronjobs whose schedule, in its configured timezone, cannot be parsed.
 				# TYPE kube_cronjob_schedule_invalid gauge
 				kube_cronjob_schedule_invalid{cronjob="UnparseableScheduleCronJob",namespace="ns1"} 1
+`,
+			MetricNames: []string{"kube_cronjob_next_schedule_time", "kube_cronjob_schedule_invalid", "kube_cronjob_status_last_schedule_time"},
+		},
+		{
+			// Schedule that parses but never fires (Feb 30): next_schedule_time omitted
+			// rather than exported as year 1, schedule_invalid not emitted as the
+			// schedule is valid.
+			Obj: newCronJob("NeverFiringScheduleCronJob", "0 0 30 2 *"),
+			Want: `
+				# HELP kube_cronjob_next_schedule_time [STABLE] Next time the cronjob should be scheduled. The time after lastScheduleTime, or after the cron job's creation time if it's never been scheduled. Use this to determine if the job is delayed.
+				# TYPE kube_cronjob_next_schedule_time gauge
+				# HELP kube_cronjob_status_last_schedule_time [STABLE] LastScheduleTime keeps information of when was the last time the job was successfully scheduled.
+				# TYPE kube_cronjob_status_last_schedule_time gauge
+				kube_cronjob_status_last_schedule_time{cronjob="NeverFiringScheduleCronJob",namespace="ns1"} 1.520742896e+09
+				# HELP kube_cronjob_schedule_invalid Emitted with value 1 for cronjobs whose schedule, in its configured timezone, cannot be parsed.
+				# TYPE kube_cronjob_schedule_invalid gauge
 `,
 			MetricNames: []string{"kube_cronjob_next_schedule_time", "kube_cronjob_schedule_invalid", "kube_cronjob_status_last_schedule_time"},
 		},
@@ -681,8 +741,120 @@ func TestCronJobStoreScheduleParsing(t *testing.T) {
 	for i, c := range cases {
 		c.Func = generator.ComposeMetricGenFuncs(cronJobMetricFamilies(c.AllowAnnotationsList, c.AllowLabelsList))
 		c.Headers = generator.ExtractMetricFamilyHeaders(cronJobMetricFamilies(c.AllowAnnotationsList, c.AllowLabelsList))
+		c.FamilyGens = cronJobMetricFamilies(c.AllowAnnotationsList, c.AllowLabelsList)
 		if err := c.run(); err != nil {
 			t.Errorf("unexpected collecting result in %vth run:\n%s", i, err)
 		}
+	}
+}
+
+// TestCronJobParserParity compares KSM's schedule parser with robfig/cron/v3,
+// which the Kubernetes CronJob controller uses. Fixed expected times are
+// covered by TestParseScheduleRobfigCompat; this test checks that both
+// parsers accept or reject the same schedules and produce the same next run
+// times, so a change in either library is caught.
+func TestCronJobParserParity(t *testing.T) {
+	defaultFrom := time.Date(2026, time.October, 17, 12, 0, 0, 0, time.UTC)
+	const runsToCompare = 5
+
+	testCases := []struct {
+		name     string
+		schedule string
+		timeZone string
+		from     time.Time
+		wantErr  bool
+	}{
+		{
+			name:     "every six hours",
+			schedule: "0 */6 * * *",
+		},
+		{
+			name:     "every fifteen minutes",
+			schedule: "*/15 * * * *",
+		},
+		{
+			name:     "weekdays at nine",
+			schedule: "0 9 * * 1-5",
+		},
+		{
+			name:     "hourly descriptor",
+			schedule: "@hourly",
+		},
+		{
+			name:     "four fields",
+			schedule: "* * * *",
+			wantErr:  true,
+		},
+		{
+			name:     "zero step",
+			schedule: "*/0 * * * *",
+			wantErr:  true,
+		},
+		{
+			// A step equal to the range size selects only the range start.
+			name:     "minute step equal to range",
+			schedule: "*/60 * * * *",
+		},
+		{
+			// A restricted day of month and day of week match either, not both.
+			name:     "day-of-month and day-of-week both restricted",
+			schedule: "0 3 1 * 0",
+		},
+		{
+			// A day-of-week step stops at Saturday instead of wrapping to Sunday.
+			name:     "day-of-week step from Wednesday",
+			schedule: "0 5 * * 3/2",
+		},
+		{
+			// An interval below one second rounds up to one second.
+			name:     "sub-second every descriptor",
+			schedule: "@every 500ms",
+		},
+		{
+			// 02:30 does not exist on the day clocks move forward.
+			name:     "time zone across spring-forward",
+			schedule: "30 2 * * *",
+			timeZone: "America/New_York",
+			from:     time.Date(2026, time.March, 6, 12, 0, 0, 0, time.UTC),
+		},
+	}
+
+	for _, test := range testCases {
+		t.Run(test.name, func(t *testing.T) {
+			var ksmTimeZone *string
+			k8sSchedule := test.schedule
+			if test.timeZone != "" {
+				ksmTimeZone = &test.timeZone
+				// The CronJob controller prefixes the schedule with TZ=.
+				k8sSchedule = fmt.Sprintf("TZ=%s %s", test.timeZone, test.schedule)
+			}
+
+			ksmSched, ksmErr := parseSchedule(test.schedule, ksmTimeZone)
+			k8sSched, k8sErr := robfigcron.ParseStandard(k8sSchedule)
+
+			if (ksmErr != nil) != test.wantErr {
+				t.Errorf("schedule %q: KSM parse: wantErr=%v, got %v", test.schedule, test.wantErr, ksmErr)
+			}
+			if (k8sErr != nil) != test.wantErr {
+				t.Errorf("schedule %q: robfig/cron parse: wantErr=%v, got %v", test.schedule, test.wantErr, k8sErr)
+			}
+			if ksmErr != nil || k8sErr != nil {
+				return
+			}
+
+			from := defaultFrom
+			if !test.from.IsZero() {
+				from = test.from
+			}
+
+			ksmNext, k8sNext := from, from
+			for run := 1; run <= runsToCompare; run++ {
+				ksmNext = ksmSched.Next(ksmNext)
+				k8sNext = k8sSched.Next(k8sNext)
+				if !ksmNext.Equal(k8sNext) {
+					t.Fatalf("schedule %q: run %d differs: KSM %v, robfig/cron %v", test.schedule, run, ksmNext, k8sNext)
+				}
+			}
+		})
 	}
 }

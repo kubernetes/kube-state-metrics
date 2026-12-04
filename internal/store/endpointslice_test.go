@@ -166,6 +166,9 @@ func TestEndpointSliceStore(t *testing.T) {
 							ForZones: []discoveryv1.ForZone{
 								{Name: "zone1"},
 							},
+							ForNodes: []discoveryv1.ForNode{
+								{Name: "node1"},
+							},
 						},
 					},
 				},
@@ -175,13 +178,85 @@ func TestEndpointSliceStore(t *testing.T) {
 					# HELP kube_endpointslice_endpoints_hints Topology routing hints attached to endpoints
 					# TYPE kube_endpointslice_endpoints gauge
         			# TYPE kube_endpointslice_endpoints_hints gauge
-         			kube_endpointslice_endpoints_hints{address="10.0.0.1",endpointslice="test_endpointslice-endpoints",for_zone="zone1",namespace="test"} 1
+         			kube_endpointslice_endpoints_hints{address="10.0.0.1",endpointslice="test_endpointslice-endpoints",for_node="",for_zone="zone1",namespace="test"} 1
+					kube_endpointslice_endpoints_hints{address="10.0.0.1",endpointslice="test_endpointslice-endpoints",for_node="node1",for_zone="",namespace="test"} 1
          			kube_endpointslice_endpoints{address="10.0.0.1",endpoint_nodename="node",endpoint_zone="west",endpointslice="test_endpointslice-endpoints",hostname="host",namespace="test",ready="true",serving="true",targetref_kind="",targetref_name="",targetref_namespace="",terminating="false"} 1
 					kube_endpointslice_endpoints{address="192.168.1.10",endpoint_nodename="node",endpoint_zone="west",endpointslice="test_endpointslice-endpoints",hostname="host",namespace="test",ready="true",serving="true",targetref_kind="",targetref_name="",targetref_namespace="",terminating="false"} 1
 				`,
 
 			MetricNames: []string{
 				"kube_endpointslice_endpoints",
+				"kube_endpointslice_endpoints_hints",
+			},
+		},
+		{
+			// An endpoint carrying only node hints must still be reported.
+			Obj: &discoveryv1.EndpointSlice{
+				Name:        "test_endpointslice-node-hints",
+				Namespace:   "test",
+				AddressType: "IPv4",
+				Endpoints: []discoveryv1.Endpoint{
+					{
+						Addresses: []string{"10.0.0.2"},
+						Hints: &discoveryv1.EndpointHints{
+							ForNodes: []discoveryv1.ForNode{
+								{Name: "node2"},
+							},
+						},
+					},
+				},
+			},
+			Want: `
+					# HELP kube_endpointslice_endpoints_hints Topology routing hints attached to endpoints
+					# TYPE kube_endpointslice_endpoints_hints gauge
+					kube_endpointslice_endpoints_hints{address="10.0.0.2",endpointslice="test_endpointslice-node-hints",for_node="node2",for_zone="",namespace="test"} 1
+				`,
+			MetricNames: []string{
+				"kube_endpointslice_endpoints_hints",
+			},
+		},
+		{
+			// Two endpoints list the same address with the same attributes and
+			// hints, and one hint names a zone twice. Each series must still be
+			// exported once; an endpoint that differs only in readiness keeps
+			// its own series.
+			Obj: &discoveryv1.EndpointSlice{
+				Name:        "test_endpointslice-duplicates",
+				Namespace:   "test",
+				AddressType: "IPv4",
+				Endpoints: []discoveryv1.Endpoint{
+					{
+						Addresses:  []string{"10.0.0.3"},
+						Conditions: discoveryv1.EndpointConditions{Ready: &ready},
+						Hints: &discoveryv1.EndpointHints{
+							ForZones: []discoveryv1.ForZone{{Name: "zone-a"}, {Name: "zone-a"}},
+						},
+					},
+					{
+						Addresses:  []string{"10.0.0.3"},
+						Conditions: discoveryv1.EndpointConditions{Ready: &ready},
+						Hints: &discoveryv1.EndpointHints{
+							ForZones: []discoveryv1.ForZone{{Name: "zone-a"}},
+						},
+					},
+					{
+						Addresses:  []string{"10.0.0.3"},
+						Conditions: discoveryv1.EndpointConditions{Ready: &terminating},
+					},
+				},
+			},
+			Want: `
+					# HELP kube_endpointslice_endpoints Endpoints attached to the endpointslice.
+					# HELP kube_endpointslice_endpoints_hints Topology routing hints attached to endpoints
+					# TYPE kube_endpointslice_endpoints gauge
+					# TYPE kube_endpointslice_endpoints_hints gauge
+					kube_endpointslice_endpoints_hints{address="10.0.0.3",endpointslice="test_endpointslice-duplicates",for_node="",for_zone="zone-a",namespace="test"} 1
+					kube_endpointslice_endpoints{address="10.0.0.3",endpoint_nodename="",endpoint_zone="",endpointslice="test_endpointslice-duplicates",hostname="",namespace="test",ready="true",serving="",targetref_kind="",targetref_name="",targetref_namespace="",terminating=""} 1
+					kube_endpointslice_endpoints{address="10.0.0.3",endpoint_nodename="",endpoint_zone="",endpointslice="test_endpointslice-duplicates",hostname="",namespace="test",ready="false",serving="",targetref_kind="",targetref_name="",targetref_namespace="",terminating=""} 1
+				`,
+			MetricNames: []string{
+				"kube_endpointslice_endpoints",
+				"kube_endpointslice_endpoints_hints",
 			},
 		},
 		{
@@ -214,6 +289,7 @@ func TestEndpointSliceStore(t *testing.T) {
 	for i, c := range cases {
 		c.Func = generator.ComposeMetricGenFuncs(endpointSliceMetricFamilies(c.AllowAnnotationsList, nil))
 		c.Headers = generator.ExtractMetricFamilyHeaders(endpointSliceMetricFamilies(c.AllowAnnotationsList, nil))
+		c.FamilyGens = endpointSliceMetricFamilies(c.AllowAnnotationsList, nil)
 		if err := c.run(); err != nil {
 			t.Errorf("unexpected collecting result in %vth run:\n%s", i, err)
 		}

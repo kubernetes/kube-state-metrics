@@ -64,12 +64,21 @@ var negotiableFormats = func() []expfmt.Format {
 // large ones.
 const responseBufferSize = 64 << 10
 
+// gzipLevel is the compression level of gzip responses. On /metrics bodies
+// klauspost/compress at level 2 compresses as well as its default (level 5)
+// in about half the CPU time.
+const gzipLevel = 2
+
 var (
 	// gzipWriterPool reuses gzip writers across scrapes. A writer holds
 	// several hundred KB of compressor state, which would otherwise be
 	// allocated and collected on every scrape.
 	gzipWriterPool = sync.Pool{
-		New: func() any { return gzip.NewWriter(nil) },
+		New: func() any {
+			// NewWriterLevel fails only for a level out of range.
+			gz, _ := gzip.NewWriterLevel(nil, gzipLevel)
+			return gz
+		},
 	}
 	bufWriterPool = sync.Pool{
 		New: func() any { return bufio.NewWriterSize(nil, responseBufferSize) },

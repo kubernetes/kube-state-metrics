@@ -109,12 +109,17 @@ func TestConfigHotReload(t *testing.T) {
 		t.Fatalf("expected the running instance to keep its configuration, config hash changed from %s to %s",
 			changed["kube_state_metrics_config_hash"], rejected["kube_state_metrics_config_hash"])
 	}
-	conn, err := net.Dial("tcp", "localhost:8080")
+	// The rejection can reach a run started by an earlier write event before
+	// its metrics server listens, so wait for the port rather than dial once.
+	err = wait.PollUntilContextTimeout(context.TODO(), 1*time.Second, 20*time.Second, true, func(_ context.Context) (bool, error) {
+		conn, err := net.Dial("tcp", "localhost:8080")
+		if err != nil {
+			return false, nil
+		}
+		return true, conn.Close()
+	})
 	if err != nil {
 		t.Fatalf("expected the running instance to keep serving after a rejected reload: %v", err)
-	}
-	if err := conn.Close(); err != nil {
-		t.Fatal(err)
 	}
 }
 

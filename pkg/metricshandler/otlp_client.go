@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -56,6 +57,9 @@ const (
 	otlpRequestTimeout = 10 * time.Second
 	// otlpDefaultURLPath is where an OTLP/HTTP receiver takes metrics.
 	otlpDefaultURLPath = "/v1/metrics"
+	// otlpMaxResponseBytes bounds the response body read from an OTLP/HTTP
+	// receiver.
+	otlpMaxResponseBytes = 64 << 10
 )
 
 // otlpRetryInitialBackoff and otlpRetryMaxBackoff bound the wait between
@@ -122,8 +126,10 @@ func otlpClientConfigFrom(opts *options.Options) (otlpClientConfig, error) {
 		cfg.headers = parseOTLPHeaders(v)
 	}
 	if v := otlpEnv("TIMEOUT"); v != "" {
-		ms, err := strconv.Atoi(v)
-		if err != nil || ms <= 0 {
+		// The bound keeps the conversion to a time.Duration from overflowing
+		// into a negative timeout.
+		ms, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || ms <= 0 || ms > math.MaxInt64/int64(time.Millisecond) {
 			return cfg, fmt.Errorf("invalid OTLP export timeout %q: want a positive number of milliseconds", v)
 		}
 		cfg.timeout = time.Duration(ms) * time.Millisecond
@@ -150,21 +156,25 @@ func otlpEnv(name string) string {
 // parseOTLPHeaders parses the "key1=value1,key2=value2" form of
 // OTEL_EXPORTER_OTLP_HEADERS, whose values are URL encoded. As the SDKs do, it
 // skips empty and invalid entries rather than fail, logging the invalid ones.
+// The logs name an entry by its position and at most its key, as its value may
+// be a credential.
 func parseOTLPHeaders(s string) map[string]string {
 	headers := map[string]string{}
+	i := 0
 	for pair := range strings.SplitSeq(s, ",") {
+		i++
 		if strings.TrimSpace(pair) == "" {
 			continue
 		}
 		key, value, ok := strings.Cut(pair, "=")
 		key = strings.TrimSpace(key)
 		if !ok || key == "" {
-			klog.InfoS("Skipping an invalid OTLP export header: want key=value", "header", pair)
+			klog.InfoS("Skipping an invalid OTLP export header: want key=value", "entry", i)
 			continue
 		}
 		value, err := url.PathUnescape(strings.TrimSpace(value))
 		if err != nil {
-			klog.InfoS("Skipping an invalid OTLP export header", "header", pair, "err", err)
+			klog.InfoS("Skipping an OTLP export header whose value is not validly URL encoded", "entry", i, "key", key)
 			continue
 		}
 		headers[key] = value
@@ -212,12 +222,18 @@ func (e errRetryable) Error() string { return e.err.Error() }
 func (e errRetryable) Unwrap() error { return e.err }
 
 // exportWithRetry calls attempt until it succeeds, fails with an error that
-// is not retryable, or otlpMaxRetryElapsed or ctx runs out.
+// is not retryable, or otlpMaxRetryElapsed or ctx runs out. The first attempt
+// gets the whole timeout; a retry gets no more than what is left of
+// otlpMaxRetryElapsed.
 func exportWithRetry(ctx context.Context, timeout time.Duration, attempt func(context.Context) error) error {
 	deadline := time.Now().Add(otlpMaxRetryElapsed)
 	backoff := otlpRetryInitialBackoff
-	for {
-		attemptCtx, cancel := context.WithTimeout(ctx, timeout)
+	for first := true; ; first = false {
+		attemptDeadline := time.Now().Add(timeout)
+		if !first && attemptDeadline.After(deadline) {
+			attemptDeadline = deadline
+		}
+		attemptCtx, cancel := context.WithDeadline(ctx, attemptDeadline)
 		err := attempt(attemptCtx)
 		cancel()
 		var retryable errRetryable
@@ -251,12 +267,10 @@ type otlpHTTPClient struct {
 	url    string
 	client *http.Client
 
-	// mu guards the buffers the request bodies are encoded into, which are
-	// reused from one request to the next.
-	mu   sync.Mutex
-	body []byte
-	zbuf bytes.Buffer
-	zw   *gzip.Writer
+	// mu guards zw, which is reused from one request to the next. The bodies
+	// are not: the transport may still read one after Do returns.
+	mu sync.Mutex
+	zw *gzip.Writer
 }
 
 // newOTLPHTTPClient builds the client, and rejects an endpoint that is not a
@@ -275,36 +289,60 @@ func newOTLPHTTPClient(cfg otlpClientConfig) (*otlpHTTPClient, error) {
 	return &otlpHTTPClient{
 		cfg:    cfg,
 		url:    u.String(),
-		client: &http.Client{Transport: transport},
+		client: &http.Client{Transport: transport, CheckRedirect: checkOTLPRedirect},
 	}, nil
 }
 
+// checkOTLPRedirect follows only the redirects that send the same request
+// again over the same scheme. A 301, 302 or 303 turns the POST into a GET
+// without the metrics, whose success would not mean the collector took them,
+// and a redirect from https to http would send the metrics and headers, which
+// may carry credentials, in the clear.
+func checkOTLPRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	if req.Method != via[0].Method {
+		return fmt.Errorf("refusing a redirect that turns the %s into a %s", via[0].Method, req.Method)
+	}
+	if req.URL.Scheme != via[0].URL.Scheme {
+		return fmt.Errorf("refusing a redirect from %s to %s", via[0].URL.Scheme, req.URL.Scheme)
+	}
+	return nil
+}
+
 func (c *otlpHTTPClient) Export(ctx context.Context, req *colmetricpb.ExportMetricsServiceRequest) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	body, err := proto.MarshalOptions{}.MarshalAppend(c.body[:0], req)
+	body, err := proto.Marshal(req)
 	if err != nil {
 		return fmt.Errorf("failed to encode the OTLP request: %w", err)
 	}
-	c.body = body
 	if c.cfg.gzip {
-		c.zbuf.Reset()
-		if c.zw == nil {
-			c.zw = gzip.NewWriter(&c.zbuf)
-		} else {
-			c.zw.Reset(&c.zbuf)
-		}
-		if _, err := c.zw.Write(body); err != nil {
+		if body, err = c.compress(body); err != nil {
 			return err
 		}
-		if err := c.zw.Close(); err != nil {
-			return err
-		}
-		body = c.zbuf.Bytes()
 	}
 	return exportWithRetry(ctx, c.cfg.timeout, func(ctx context.Context) error {
 		return c.send(ctx, body)
 	})
+}
+
+// compress returns body gzip compressed, in a buffer of its own.
+func (c *otlpHTTPClient) compress(body []byte) ([]byte, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var buf bytes.Buffer
+	if c.zw == nil {
+		c.zw = gzip.NewWriter(&buf)
+	} else {
+		c.zw.Reset(&buf)
+	}
+	if _, err := c.zw.Write(body); err != nil {
+		return nil, err
+	}
+	if err := c.zw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 func (c *otlpHTTPClient) send(ctx context.Context, body []byte) error {
@@ -312,12 +350,16 @@ func (c *otlpHTTPClient) send(ctx context.Context, body []byte) error {
 	if err != nil {
 		return err
 	}
+	for k, v := range c.cfg.headers {
+		httpReq.Header.Set(k, v)
+	}
+	// The headers that describe the body are the transport's, whatever
+	// OTEL_EXPORTER_OTLP_HEADERS says.
 	httpReq.Header.Set("Content-Type", "application/x-protobuf")
 	if c.cfg.gzip {
 		httpReq.Header.Set("Content-Encoding", "gzip")
-	}
-	for k, v := range c.cfg.headers {
-		httpReq.Header.Set(k, v)
+	} else {
+		httpReq.Header.Del("Content-Encoding")
 	}
 
 	resp, err := c.client.Do(httpReq)
@@ -325,28 +367,49 @@ func (c *otlpHTTPClient) send(ctx context.Context, body []byte) error {
 		return httpRetryable(err)
 	}
 	defer resp.Body.Close()
-	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, otlpMaxResponseBytes+1))
+	if readErr == nil && len(respBody) > otlpMaxResponseBytes {
+		readErr = fmt.Errorf("response larger than %d bytes", otlpMaxResponseBytes)
+		respBody = respBody[:otlpMaxResponseBytes]
+	}
 
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		// The collector took the request; a body cut short only loses the
-		// partial success report.
+		// The collector took the request, so it is not sent again. A body
+		// that cannot be read loses the partial success report, which is
+		// logged, as the collector may have rejected some data points.
 		var exportResp colmetricpb.ExportMetricsServiceResponse
-		if readErr == nil && proto.Unmarshal(respBody, &exportResp) == nil {
-			logPartialSuccess(exportResp.GetPartialSuccess())
+		if readErr == nil {
+			readErr = proto.Unmarshal(respBody, &exportResp)
 		}
+		if readErr != nil {
+			klog.InfoS("The OTLP collector accepted an export request, but its response could not be read for data points it rejected", "err", readErr)
+			return nil
+		}
+		logPartialSuccess(exportResp.GetPartialSuccess())
 		return nil
 	}
 	err = fmt.Errorf("OTLP collector answered %s: %s", resp.Status, httpErrorMessage(resp.Header.Get("Content-Type"), respBody))
 	switch resp.StatusCode {
 	case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
-		after := time.Duration(0)
-		if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && s > 0 {
-			after = time.Duration(s) * time.Second
-		}
-		return errRetryable{err: err, after: after}
+		return errRetryable{err: err, after: retryAfter(resp.Header.Get("Retry-After"), time.Now())}
 	default:
 		return err
 	}
+}
+
+// retryAfter returns the wait a Retry-After header asks for, in either of its
+// forms: a number of seconds or an HTTP date.
+func retryAfter(v string, now time.Time) time.Duration {
+	if v == "" {
+		return 0
+	}
+	if s, err := strconv.Atoi(v); err == nil {
+		return time.Duration(max(s, 0)) * time.Second
+	}
+	if t, err := http.ParseTime(v); err == nil {
+		return max(t.Sub(now), 0)
+	}
+	return 0
 }
 
 // httpRetryable marks the errors of sending a request that may pass on another
@@ -428,22 +491,25 @@ func grpcRetryable(err error) error {
 	st := status.Convert(err)
 	switch st.Code() {
 	case codes.Canceled, codes.DeadlineExceeded, codes.Aborted, codes.OutOfRange, codes.Unavailable, codes.DataLoss:
-		return errRetryable{err: err, after: grpcRetryDelay(st)}
+		after, _ := grpcRetryDelay(st)
+		return errRetryable{err: err, after: after}
 	case codes.ResourceExhausted:
-		if after := grpcRetryDelay(st); after > 0 {
+		if after, ok := grpcRetryDelay(st); ok {
 			return errRetryable{err: err, after: after}
 		}
 	}
 	return err
 }
 
-func grpcRetryDelay(st *status.Status) time.Duration {
+// grpcRetryDelay returns the delay of the status' RetryInfo, and whether it
+// has one; a delay of zero leaves the wait to the backoff.
+func grpcRetryDelay(st *status.Status) (time.Duration, bool) {
 	for _, d := range st.Details() {
 		if info, ok := d.(*errdetails.RetryInfo); ok {
-			return info.GetRetryDelay().AsDuration()
+			return max(info.GetRetryDelay().AsDuration(), 0), true
 		}
 	}
-	return 0
+	return 0, false
 }
 
 func (c *otlpGRPCClient) Shutdown(context.Context) error {

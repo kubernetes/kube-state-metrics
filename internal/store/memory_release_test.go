@@ -17,10 +17,15 @@ limitations under the License.
 package store
 
 import (
+	"strconv"
 	"testing"
 	"time"
 
+	v1 "k8s.io/api/core/v1"
 	testingclock "k8s.io/utils/clock/testing"
+
+	"k8s.io/kube-state-metrics/v2/pkg/metric"
+	metricsstore "k8s.io/kube-state-metrics/v2/pkg/metrics_store"
 )
 
 func TestMemoryReleaserDebounces(t *testing.T) {
@@ -56,4 +61,51 @@ func TestMemoryReleaserDebounces(t *testing.T) {
 	// A later sync, such as of a store built on a config change, releases again.
 	r.schedule()
 	step(delay, 2)
+}
+
+// A store schedules a release on its first successful list only: a store whose
+// watch keeps failing relists every few seconds and must not force a GC each
+// time. A store built later, such as on a config change, schedules its own.
+func TestStoreOptionsReleaseMemoryOncePerStore(t *testing.T) {
+	const delay = time.Second
+	fakeClock := testingclock.NewFakeClock(time.Now())
+	var released int
+	b := NewBuilder()
+	b.memoryReleaser = newMemoryReleaserWith(fakeClock, delay, func() { released++ })
+
+	step := func(want int) {
+		t.Helper()
+		fakeClock.Step(delay)
+		select {
+		case <-b.memoryReleaser.timer.C():
+		default:
+		}
+		if released != want {
+			t.Fatalf("expected %d releases, got %d", want, released)
+		}
+	}
+	newStore := func() *metricsstore.MetricsStore {
+		return metricsstore.NewMetricsStore([]string{}, func(any) []metric.FamilyInterface { return nil }, b.storeOptions(&v1.Pod{}, 0)...)
+	}
+	list := func(s *metricsstore.MetricsStore, resourceVersion int) {
+		t.Helper()
+		if err := s.Replace([]any{&v1.Pod{}}, strconv.Itoa(resourceVersion)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	first := newStore()
+	list(first, 1)
+	step(1)
+	for rv := 2; rv <= 4; rv++ {
+		list(first, rv)
+		step(1)
+	}
+
+	second := newStore()
+	list(second, 1)
+	step(2)
+	list(first, 5)
+	list(second, 2)
+	step(2)
 }

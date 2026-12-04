@@ -216,6 +216,50 @@ func TestEndpointSliceStore(t *testing.T) {
 			},
 		},
 		{
+			// Two endpoints list the same address with the same attributes and
+			// hints, and one hint names a zone twice. Each series must still be
+			// exported once; an endpoint that differs only in readiness keeps
+			// its own series.
+			Obj: &discoveryv1.EndpointSlice{
+				Name:        "test_endpointslice-duplicates",
+				Namespace:   "test",
+				AddressType: "IPv4",
+				Endpoints: []discoveryv1.Endpoint{
+					{
+						Addresses:  []string{"10.0.0.3"},
+						Conditions: discoveryv1.EndpointConditions{Ready: &ready},
+						Hints: &discoveryv1.EndpointHints{
+							ForZones: []discoveryv1.ForZone{{Name: "zone-a"}, {Name: "zone-a"}},
+						},
+					},
+					{
+						Addresses:  []string{"10.0.0.3"},
+						Conditions: discoveryv1.EndpointConditions{Ready: &ready},
+						Hints: &discoveryv1.EndpointHints{
+							ForZones: []discoveryv1.ForZone{{Name: "zone-a"}},
+						},
+					},
+					{
+						Addresses:  []string{"10.0.0.3"},
+						Conditions: discoveryv1.EndpointConditions{Ready: &terminating},
+					},
+				},
+			},
+			Want: `
+					# HELP kube_endpointslice_endpoints Endpoints attached to the endpointslice.
+					# HELP kube_endpointslice_endpoints_hints Topology routing hints attached to endpoints
+					# TYPE kube_endpointslice_endpoints gauge
+					# TYPE kube_endpointslice_endpoints_hints gauge
+					kube_endpointslice_endpoints_hints{address="10.0.0.3",endpointslice="test_endpointslice-duplicates",for_node="",for_zone="zone-a",namespace="test"} 1
+					kube_endpointslice_endpoints{address="10.0.0.3",endpoint_nodename="",endpoint_zone="",endpointslice="test_endpointslice-duplicates",hostname="",namespace="test",ready="true",serving="",targetref_kind="",targetref_name="",targetref_namespace="",terminating=""} 1
+					kube_endpointslice_endpoints{address="10.0.0.3",endpoint_nodename="",endpoint_zone="",endpointslice="test_endpointslice-duplicates",hostname="",namespace="test",ready="false",serving="",targetref_kind="",targetref_name="",targetref_namespace="",terminating=""} 1
+				`,
+			MetricNames: []string{
+				"kube_endpointslice_endpoints",
+				"kube_endpointslice_endpoints_hints",
+			},
+		},
+		{
 			AllowAnnotationsList: []string{
 				"foo",
 			},

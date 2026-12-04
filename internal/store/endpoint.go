@@ -19,7 +19,6 @@ package store
 import (
 	"context"
 	"strconv"
-	"strings"
 
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -142,36 +141,22 @@ func endpointMetricFamilies(allowAnnotationsList, allowLabelsList []string) []ge
 			"",
 			wrapEndpointDefaultLabels(addressLabelKeys),
 			wrapEndpointFunc(func(e *v1.Endpoints) *metric.Family {
-				ms := []*metric.Metric{}
 				// The API allows the same address and port in more than one
 				// subset, which would otherwise produce identical series.
-				seen := map[string]struct{}{}
-				add := func(labelValues []string) {
-					key := strings.Join(labelValues, "\x00")
-					if _, ok := seen[key]; ok {
-						return
-					}
-					seen[key] = struct{}{}
-					ms = append(ms, &metric.Metric{
-						LabelValues: labelValues,
-						LabelKeys:   addressLabelKeys,
-						Value:       1,
-					})
-				}
-
+				d := newSeriesDeduper(addressLabelKeys)
 				for _, s := range e.Subsets {
 					for _, port := range s.Ports {
 						protocol, number := string(port.Protocol), strconv.FormatInt(int64(port.Port), 10)
 						for _, a := range s.Addresses {
-							add([]string{protocol, number, port.Name, a.IP, "true"})
+							d.add([]string{protocol, number, port.Name, a.IP, "true"})
 						}
 						for _, a := range s.NotReadyAddresses {
-							add([]string{protocol, number, port.Name, a.IP, "false"})
+							d.add([]string{protocol, number, port.Name, a.IP, "false"})
 						}
 					}
 				}
 				return &metric.Family{
-					Metrics: ms,
+					Metrics: d.metrics,
 				}
 			}),
 		),
@@ -183,26 +168,15 @@ func endpointMetricFamilies(allowAnnotationsList, allowLabelsList []string) []ge
 			"v2.14.0",
 			wrapEndpointDefaultLabels(portsLabelKeys),
 			wrapEndpointFunc(func(e *v1.Endpoints) *metric.Family {
-				ms := []*metric.Metric{}
 				// Subsets may list the same port more than once.
-				seen := map[string]struct{}{}
+				d := newSeriesDeduper(portsLabelKeys)
 				for _, s := range e.Subsets {
 					for _, port := range s.Ports {
-						labelValues := []string{port.Name, string(port.Protocol), strconv.FormatInt(int64(port.Port), 10)}
-						key := strings.Join(labelValues, "\x00")
-						if _, ok := seen[key]; ok {
-							continue
-						}
-						seen[key] = struct{}{}
-						ms = append(ms, &metric.Metric{
-							LabelValues: labelValues,
-							LabelKeys:   portsLabelKeys,
-							Value:       1,
-						})
+						d.add([]string{port.Name, string(port.Protocol), strconv.FormatInt(int64(port.Port), 10)})
 					}
 				}
 				return &metric.Family{
-					Metrics: ms,
+					Metrics: d.metrics,
 				}
 			}),
 		),

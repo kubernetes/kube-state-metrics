@@ -88,10 +88,14 @@ func TestOTLPResourceRespectsEnvironment(t *testing.T) {
 		if !hasServiceName(base) {
 			t.Fatal("an explicit service.name should be recognised")
 		}
-		if hasServiceName(resource.NewSchemaless(
-			attribute.String("service.name", "unknown_service:kube-state-metrics"),
-		)) {
-			t.Error("the unknown_service placeholder must not count as explicit")
+	})
+
+	// resource.Environment() adds no fallback name, so one that looks like it
+	// was set explicitly.
+	t.Run("keeps an explicit service name that looks like the fallback", func(t *testing.T) {
+		t.Setenv("OTEL_SERVICE_NAME", "unknown_service_prod")
+		if got, _ := attrOf(otlpResource(&options.Options{}), "service.name"); got != "unknown_service_prod" {
+			t.Errorf("service.name = %q, want the one from OTEL_SERVICE_NAME", got)
 		}
 	})
 }
@@ -258,6 +262,71 @@ func TestRunOTLPExportFinalExportWithAStoreThatNeverSyncs(t *testing.T) {
 	}
 	if sent() <= before {
 		t.Error("no final export on shutdown although exports already ran")
+	}
+}
+
+// Stores that sync only after the first interval are exported once they do,
+// not an interval after the partial export.
+func TestRunOTLPExportExportsOnALateSync(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		requests int
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		requests++
+	}))
+	defer srv.Close()
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return requests
+	}
+
+	store := newBenchStore(t, 0, 2)
+	if err := store.Add(testPod("early")); err != nil {
+		t.Fatal(err)
+	}
+	h := newOTLPTestHandler(t, store)
+	h.opts = &options.Options{
+		EnableOTLPExport: true,
+		OTLPEndpoint:     u.Host,
+		OTLPProtocol:     "http",
+		OTLPInsecure:     true,
+		OTLPInterval:     time.Second,
+		OTLPCompression:  "none",
+	}
+	defer func(d time.Duration) { otlpSyncPollInterval = d }(otlpSyncPollInterval)
+	otlpSyncPollInterval = 10 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- h.RunOTLPExport(ctx, nil) }()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	if err := wait.PollUntilContextTimeout(context.Background(), 10*time.Millisecond, 5*time.Second, true, func(context.Context) (bool, error) {
+		return sent() > 0, nil
+	}); err != nil {
+		t.Fatal("no partial export after the first interval")
+	}
+	partial := sent()
+	if err := store.Replace([]any{testPod("a")}, "1"); err != nil {
+		t.Fatal(err)
+	}
+	// Well before the next tick, an interval after the partial export.
+	if err := wait.PollUntilContextTimeout(context.Background(), 10*time.Millisecond, 500*time.Millisecond, true, func(context.Context) (bool, error) {
+		return sent() > partial, nil
+	}); err != nil {
+		t.Error("no export once the stores synced after the first interval")
 	}
 }
 

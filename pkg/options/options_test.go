@@ -21,6 +21,9 @@ import (
 	"math"
 	"os"
 	"reflect"
+	"regexp"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -146,6 +149,36 @@ func TestUnmarshalConfigFile(t *testing.T) {
 	}
 	if opts.CustomResourceConfigFile != "/etc/ksm/crs.yaml" || opts.Port != 9090 {
 		t.Fatalf("expected the config values to be applied, got crs=%q port=%d", opts.CustomResourceConfigFile, opts.Port)
+	}
+}
+
+// TestConfigFileKeysDocumented checks that the options config file keys listed
+// in the CLI arguments docs are exactly the keys UnmarshalConfigFile accepts,
+// so the list stays complete as options are added or removed.
+func TestConfigFileKeysDocumented(t *testing.T) {
+	var accepted []string
+	typ := reflect.TypeFor[Options]()
+	for i := range typ.NumField() {
+		tag, ok := typ.Field(i).Tag.Lookup("yaml")
+		if !ok || tag == "-" {
+			continue
+		}
+		accepted = append(accepted, strings.Split(tag, ",")[0])
+	}
+
+	doc, err := os.ReadFile("../../docs/developer/cli-arguments.md.tpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var documented []string
+	for _, m := range regexp.MustCompile("(?m)^\\| `([^`]+)` \\| `--").FindAllStringSubmatch(string(doc), -1) {
+		documented = append(documented, m[1])
+	}
+
+	slices.Sort(accepted)
+	slices.Sort(documented)
+	if !slices.Equal(accepted, documented) {
+		t.Errorf("documented options config file keys do not match the accepted keys:\naccepted:   %v\ndocumented: %v", accepted, documented)
 	}
 }
 

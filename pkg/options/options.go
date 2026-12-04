@@ -318,6 +318,13 @@ func (o *Options) ValidateOTLP() error {
 	if o.OTLPProtocol != "grpc" && o.OTLPProtocol != "http" {
 		return fmt.Errorf("--otlp-protocol must be either 'grpc' or 'http', got %q", o.OTLPProtocol)
 	}
+	// gRPC resolves an endpoint that is not a target URI, such as
+	// dns:///collector:4317 or unix:/run/otel.sock, as a DNS name, which with
+	// a path fails only once it exports.
+	if o.OTLPProtocol == "grpc" && !strings.Contains(o.OTLPEndpoint, "://") && !strings.HasPrefix(o.OTLPEndpoint, "unix:") &&
+		strings.Contains(o.OTLPEndpoint, "/") {
+		return fmt.Errorf("--otlp-endpoint must be a host and optional port, without a scheme or path, got %q", o.OTLPEndpoint)
+	}
 	// time.NewTicker panics on a non-positive interval.
 	if o.OTLPInterval <= 0 {
 		return fmt.Errorf("value for --otlp-interval=%s must be greater than 0", o.OTLPInterval)

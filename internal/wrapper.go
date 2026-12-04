@@ -139,11 +139,15 @@ func RunKubeStateMetricsWrapper(opts *options.Options) {
 			kubeconfigWatch.watch(next.Kubeconfig, onFileChange)
 		}
 		cancel(app.ErrConfigReload)
-		// Wait for the ports to be released.
-		select {
-		case <-time.After(3 * time.Second):
-		case <-sigCtx.Done():
-			return
+		// Without a run, as while a file rejected at startup is being fixed,
+		// there are no ports to wait for.
+		if serving {
+			// Wait for the ports to be released.
+			select {
+			case <-time.After(3 * time.Second):
+			case <-sigCtx.Done():
+				return
+			}
 		}
 		klog.InfoS("Restarting kube-state-metrics, metrics will be reset")
 		ctx, cancel = context.WithCancelCause(sigCtx)
@@ -169,8 +173,9 @@ func RunKubeStateMetricsWrapper(opts *options.Options) {
 	if file := options.GetConfigFile(*opts); file != "" {
 		// Watch the file before reading it, so a write in between triggers a
 		// reload instead of being missed.
-		if _, err := watchFile(file, onOptionsChange); err != nil {
-			klog.ErrorS(err, "Failed to watch options configuration file", "file", file)
+		_, watchErr := watchFile(file, onOptionsChange)
+		if watchErr != nil {
+			klog.ErrorS(watchErr, "Failed to watch options configuration file", "file", file)
 		}
 		// Merge configFile values with opts so we get the CustomResourceConfigFile from config as well
 		contents, merged, err := loadConfigFile(opts)
@@ -184,6 +189,12 @@ func RunKubeStateMetricsWrapper(opts *options.Options) {
 			configFile, opts = contents, merged
 		}
 		if (rejected || contents == nil) && !opts.ContinueWithoutConfig {
+			klog.FlushAndExit(klog.ExitFlushTimeout, 1)
+		}
+		// Only the watcher can start a run once the rejected file is fixed:
+		// without it, waiting would never serve metrics.
+		if rejected && watchErr != nil {
+			klog.ErrorS(watchErr, "Cannot wait for the rejected options configuration file to be fixed without watching it", "file", file)
 			klog.FlushAndExit(klog.ExitFlushTimeout, 1)
 		}
 		current = configFile
@@ -327,9 +338,13 @@ func loadConfigFile(baseOpts *options.Options) ([]byte, *options.Options, error)
 		}
 		return nil, nil, err
 	}
-	// Decoded onto a copy, as a file that is rejected can still have set some
-	// options, such as continue_without_config.
 	if err := options.UnmarshalConfigFile(configFile, opts); err != nil {
+		return nil, nil, err
+	}
+	// A file that decodes can still hold values the run would fail on, such
+	// as a shard out of range: reject it like one that does not decode,
+	// rather than stop the running instance for a run that cannot start.
+	if err := opts.Validate(); err != nil {
 		return nil, nil, err
 	}
 	return configFile, opts, nil

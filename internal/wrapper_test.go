@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/fsnotify/fsnotify"
+	"github.com/spf13/cobra"
 
 	"k8s.io/kube-state-metrics/v2/pkg/options"
 )
@@ -37,6 +38,8 @@ func TestLoadConfigFile(t *testing.T) {
 	}
 
 	base := options.NewOptions()
+	// AddFlags applies the defaults, which the file is validated with.
+	base.AddFlags(&cobra.Command{})
 	base.Config = configPath
 	base.CustomResourceConfigFile = "/etc/ksm/from-flag.yaml"
 	base.Kubeconfig = "/etc/ksm/kubeconfig-from-flag"
@@ -79,6 +82,9 @@ func TestLoadConfigFile(t *testing.T) {
 		{name: "unparsable config file", config: "port: [\n", wantErr: true},
 		{name: "unknown key", config: "prot: 9090\n", wantErr: true},
 		{name: "removed key", config: "custom_resource_config_file: /etc/ksm/removed.yaml\n", wantErr: true},
+		// Decodes, but the run would serve nothing with it.
+		{name: "invalid value", config: "total_shards: 0\n", wantErr: true},
+		{name: "shard out of range", config: "shard: 2\ntotal_shards: 2\n", wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

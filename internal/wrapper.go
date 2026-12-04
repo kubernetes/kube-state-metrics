@@ -161,7 +161,17 @@ func RunKubeStateMetricsWrapper(opts *options.Options) {
 	// rejected is set when the options config file exists but is rejected.
 	var rejected bool
 
+	// Startup holds reloadMu until the initial run is started, so a watcher
+	// callback that fires meanwhile waits for it, then reloads from the state
+	// startup left: it neither starts a second run next to the initial one
+	// nor acts on files startup has yet to read.
+	reloadMu.Lock()
 	if file := options.GetConfigFile(*opts); file != "" {
+		// Watch the file before reading it, so a write in between triggers a
+		// reload instead of being missed.
+		if _, err := watchFile(file, onOptionsChange); err != nil {
+			klog.ErrorS(err, "Failed to watch options configuration file", "file", file)
+		}
 		// Merge configFile values with opts so we get the CustomResourceConfigFile from config as well
 		contents, merged, err := loadConfigFile(opts)
 		rejected = err != nil
@@ -176,12 +186,7 @@ func RunKubeStateMetricsWrapper(opts *options.Options) {
 		if (rejected || contents == nil) && !opts.ContinueWithoutConfig {
 			klog.FlushAndExit(klog.ExitFlushTimeout, 1)
 		}
-		reloadMu.Lock()
 		current = configFile
-		reloadMu.Unlock()
-		if _, err := watchFile(file, onOptionsChange); err != nil {
-			klog.ErrorS(err, "Failed to watch options configuration file", "file", file)
-		}
 	}
 	if opts.CustomResourceConfigFile != "" {
 		if err := readYAMLFile(opts.CustomResourceConfigFile); err != nil {
@@ -194,10 +199,7 @@ func RunKubeStateMetricsWrapper(opts *options.Options) {
 				klog.FlushAndExit(klog.ExitFlushTimeout, 1)
 			}
 		}
-		// The options file watcher is already running and may restart first.
-		reloadMu.Lock()
 		crcWatch.watch(opts.CustomResourceConfigFile, onFileChange)
-		reloadMu.Unlock()
 	}
 	if opts.Kubeconfig != "" {
 		if err := readYAMLFile(opts.Kubeconfig); err != nil {
@@ -208,9 +210,7 @@ func RunKubeStateMetricsWrapper(opts *options.Options) {
 			}
 			klog.FlushAndExit(klog.ExitFlushTimeout, 1)
 		}
-		reloadMu.Lock()
 		kubeconfigWatch.watch(opts.Kubeconfig, onFileChange)
-		reloadMu.Unlock()
 	}
 	if rejected {
 		// Serving with only the command line options would drop the limits the
@@ -219,10 +219,9 @@ func RunKubeStateMetricsWrapper(opts *options.Options) {
 		klog.InfoS("Not starting kube-state-metrics until the options configuration file is fixed")
 	} else {
 		klog.InfoS("Starting kube-state-metrics")
-		reloadMu.Lock()
 		start(configFile, initialReporter)
-		reloadMu.Unlock()
 	}
+	reloadMu.Unlock()
 
 	<-sigCtx.Done()
 	// Restore the default action, so a second signal stops the process at once.

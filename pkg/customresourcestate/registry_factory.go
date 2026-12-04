@@ -243,23 +243,41 @@ func (c *compiledGauge) Values(v any) (result []eachValue, errs []error) {
 
 	switch iter := v.(type) {
 	case map[string]any:
+		// TODO: Handle multi-length valueFrom paths (https://github.com/kubernetes/kube-state-metrics/pull/1958#discussion_r1099243161).
+		// A unit-length `valueFrom` can name a key of the map itself, in which
+		// case `path` points to an object and that key holds the value.
+		// `valueFrom` will ultimately be rendered into a string and sent to the fallback in place, which also expects a string.
+		// So we'll do the same and operate on the string representation of `valueFrom`'s value.
+		var namedKey string
+		sValueFrom := c.ValueFrom.String()
+		// No comma means we're looking at a unit-length path (in an array).
+		if !strings.Contains(sValueFrom, ",") &&
+			sValueFrom[0] == '[' && sValueFrom[len(sValueFrom)-1] == ']' &&
+			// "[...]" and not "[]".
+			len(sValueFrom) > 2 {
+			namedKey = sValueFrom[1 : len(sValueFrom)-1]
+		}
+		// Report a value that cannot be converted only where `valueFrom`
+		// resolves it inside an entry of a map of entries, e.g. one object
+		// per pool, as for a list. Such a config sets `labelFromKey` to tell
+		// the entries apart, and the map does not hold the key `valueFrom`
+		// names. Otherwise `path` points to an object, whose fields are
+		// skipped, not reported, when they are not numbers: without
+		// `valueFrom` each of them is a candidate value, and with it the
+		// value comes from the key it names. The config decides as far as
+		// it can, not the shape of the object, whose fields, e.g. labels and
+		// annotations, can be set by anyone who can edit it.
+		_, holdsNamedKey := iter[namedKey]
+		holdsNamedKey = holdsNamedKey && namedKey != ""
+		reportEntryErrors := len(c.ValueFrom) > 0 && c.labelFromKey != "" && !holdsNamedKey
 		for key, it := range iter {
-			// TODO: Handle multi-length valueFrom paths (https://github.com/kubernetes/kube-state-metrics/pull/1958#discussion_r1099243161).
 			// Try to deduce `valueFrom`'s value from the current element.
 			var ev *eachValue
 			var err error
 			var didResolveValueFrom bool
-			// `valueFrom` will ultimately be rendered into a string and sent to the fallback in place, which also expects a string.
-			// So we'll do the same and operate on the string representation of `valueFrom`'s value.
-			sValueFrom := c.ValueFrom.String()
-			// No comma means we're looking at a unit-length path (in an array).
-			if !strings.Contains(sValueFrom, ",") &&
-				sValueFrom[0] == '[' && sValueFrom[len(sValueFrom)-1] == ']' &&
-				// "[...]" and not "[]".
-				len(sValueFrom) > 2 {
-				extractedValueFrom := sValueFrom[1 : len(sValueFrom)-1]
+			if namedKey != "" {
 				// A nil entry is handled by the fallback below like any other unresolved value.
-				if key == extractedValueFrom && it != nil {
+				if key == namedKey && it != nil {
 					gotFloat, err := toFloat64(it, c.NilIsZero)
 					if err != nil {
 						onError(fmt.Errorf("[%s]: %w", key, err))
@@ -276,6 +294,9 @@ func (c *compiledGauge) Values(v any) (result []eachValue, errs []error) {
 			// Fallback to the regular path resolution, if we didn't manage to resolve `valueFrom`'s value.
 			if !didResolveValueFrom {
 				ev, err = c.value(it)
+				if err != nil && !reportEntryErrors {
+					continue
+				}
 			}
 			if err != nil {
 				onError(fmt.Errorf("[%s]: %w", key, err))
@@ -296,6 +317,9 @@ func (c *compiledGauge) Values(v any) (result []eachValue, errs []error) {
 			addPathLabels(v, c.LabelFromPath(), c.commonLabels, ev.Labels)
 			result = append(result, *ev)
 		}
+		// Map order is random: sort the errors so that errors for several
+		// entries are reported in the same order on every update.
+		slices.SortFunc(errs, func(a, b error) int { return strings.Compare(a.Error(), b.Error()) })
 	case []any:
 		for i, it := range iter {
 			value, err := c.value(it)

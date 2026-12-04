@@ -73,6 +73,30 @@ func init() {
 			"quantity_milli":    "250m",
 			"quantity_binarySI": "5Gi",
 			"percentage":        "28%",
+			"unparsable": Obj{
+				"byKey": Obj{
+					"a": Obj{"v": "notanumber", "n": 1},
+					"b": Obj{"v": "alsonotanumber"},
+				},
+				"byList": Array{Obj{"v": "notanumber"}},
+				"withSibling": Obj{
+					"ready": 3,
+					"sub":   Obj{"ready": "notanumber"},
+				},
+				"withoutKey": Obj{
+					"name":   "foo",
+					"labels": Obj{"ready": "notanumber"},
+				},
+				// Like a pod template's metadata: no field that is not an object.
+				"onlyObjects": Obj{
+					"labels":      Obj{"ready": "notanumber"},
+					"annotations": Obj{},
+				},
+				"withNullKey": Obj{
+					"ready": nil,
+					"sub":   Obj{"ready": "notanumber"},
+				},
+			},
 			"condition_values": Array{
 				Obj{
 					"name":  "a",
@@ -474,6 +498,68 @@ func Test_values(t *testing.T) {
 		}, wantResult: []eachValue{
 			newEachValue(t, 1, "bar", "baz"),
 		}},
+		{name: "unparsable valueFrom in array", each: &compiledGauge{
+			path:      mustCompilePath(t, "status", "unparsable", "byList"),
+			ValueFrom: mustCompilePath(t, "v"),
+		}, wantErrors: []error{
+			errors.New(`[status,unparsable,byList]: [0]: [v]: strconv.ParseFloat: parsing "notanumber": invalid syntax`),
+		}},
+		// Reported as for an array, in a stable order.
+		{name: "unparsable valueFrom in map", each: &compiledGauge{
+			path:         mustCompilePath(t, "status", "unparsable", "byKey"),
+			labelFromKey: "key",
+			ValueFrom:    mustCompilePath(t, "v"),
+		}, wantErrors: []error{
+			errors.New(`[status,unparsable,byKey]: [a]: [v]: strconv.ParseFloat: parsing "notanumber": invalid syntax`),
+			errors.New(`[status,unparsable,byKey]: [b]: [v]: strconv.ParseFloat: parsing "alsonotanumber": invalid syntax`),
+		}},
+		// Without valueFrom every field of the object is a candidate value, so
+		// fields that are not numbers are skipped without an error.
+		{name: "unparsable field of object without valueFrom", each: &compiledGauge{
+			path:         mustCompilePath(t, "status", "unparsable", "byKey", "a"),
+			labelFromKey: "key",
+		}, wantResult: []eachValue{
+			newEachValue(t, 1, "key", "n"),
+		}},
+		{name: "unparsable valueFrom naming the key of an object", each: &compiledGauge{
+			path:      mustCompilePath(t, "status", "unparsable", "byKey", "a"),
+			ValueFrom: mustCompilePath(t, "v"),
+		}, wantErrors: []error{
+			errors.New(`[status,unparsable,byKey,a]: [v]: strconv.ParseFloat: parsing "notanumber": invalid syntax`),
+		}},
+		// When valueFrom names a key of the object, the value comes from that
+		// key: a field next to it holding the same key, e.g. labels, which
+		// anyone who can edit the object sets, is not reported.
+		{name: "unparsable valueFrom in a field next to the key it names", each: &compiledGauge{
+			path:      mustCompilePath(t, "status", "unparsable", "withSibling"),
+			ValueFrom: mustCompilePath(t, "ready"),
+		}, wantResult: []eachValue{
+			newEachValue(t, 3),
+		}},
+		// Nor is it when the object does not hold the key, e.g. a status field
+		// that is not set yet.
+		{name: "unparsable valueFrom in a field of an object without the key it names", each: &compiledGauge{
+			path:      mustCompilePath(t, "status", "unparsable", "withoutKey"),
+			ValueFrom: mustCompilePath(t, "ready"),
+		}},
+		// labelFromKey does not make an object holding the key valueFrom
+		// names a map of entries: its labels are not reported either.
+		{name: "unparsable valueFrom in a field next to the key it names with labelFromKey", each: &compiledGauge{
+			path:         mustCompilePath(t, "status", "unparsable", "withSibling"),
+			labelFromKey: "key",
+			ValueFrom:    mustCompilePath(t, "ready"),
+		}, wantResult: []eachValue{
+			newEachValue(t, 3, "key", "ready"),
+		}},
+		// Without labelFromKey the map is an object whatever its fields hold.
+		{name: "unparsable valueFrom in a field of an object with only objects", each: &compiledGauge{
+			path:      mustCompilePath(t, "status", "unparsable", "onlyObjects"),
+			ValueFrom: mustCompilePath(t, "ready"),
+		}},
+		{name: "unparsable valueFrom in a field of an object with the key it names null", each: &compiledGauge{
+			path:      mustCompilePath(t, "status", "unparsable", "withNullKey"),
+			ValueFrom: mustCompilePath(t, "ready"),
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -742,34 +828,4 @@ func Test_generate_wildcardKeepsCommonLabels(t *testing.T) {
 		gvkVersionLabel: "v1",
 		gvkKindLabel:    "Foo",
 	}, labels)
-}
-
-func Test_values_reportsValueFromErrorsForMaps(t *testing.T) {
-	obj := map[string]any{
-		"status": map[string]any{
-			"byKey":  map[string]any{"a": map[string]any{"v": "notanumber"}},
-			"byList": []any{map[string]any{"v": "notanumber"}},
-		},
-	}
-	tests := []struct {
-		path    string
-		wantErr string
-	}{
-		{"byList", `[status,byList]: [0]: [v]: strconv.ParseFloat: parsing "notanumber": invalid syntax`},
-		{"byKey", `[status,byKey]: [a]: [v]: strconv.ParseFloat: parsing "notanumber": invalid syntax`},
-	}
-	for _, tt := range tests {
-		t.Run(tt.path, func(t *testing.T) {
-			gauge := &compiledGauge{
-				compiledCommon: compiledCommon{path: mustCompilePath(t, "status", tt.path)},
-				ValueFrom:      mustCompilePath(t, "v"),
-				labelFromKey:   "key",
-			}
-			gotResult, gotErrors := scrapeValuesFor(gauge, obj)
-			assert.Empty(t, gotResult)
-			if assert.Len(t, gotErrors, 1) {
-				assert.EqualError(t, gotErrors[0], tt.wantErr)
-			}
-		})
-	}
 }

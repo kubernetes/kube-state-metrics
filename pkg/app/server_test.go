@@ -1456,6 +1456,15 @@ func TestRunWithConfigFileIgnoresTheFileOnDisk(t *testing.T) {
 	if ctx.Err() != nil || len(opts.Namespaces) != 0 {
 		t.Fatalf("expected a run without config file contents to start without the file, got namespaces=%v ctx=%v", opts.Namespaces, ctx.Err())
 	}
+
+	// Contents given without a file name are applied too, rather than
+	// silently dropped.
+	opts = base.Clone()
+	opts.Config = ""
+	_ = RunKubeStateMetricsWrapper(ctx, opts, WithOptionsConfigFile([]byte("namespaces: [team-b]\n")))
+	if !slices.Equal(opts.Namespaces, []string{"team-b"}) {
+		t.Fatalf("expected config file contents given without a file name to be applied, got namespaces=%v", opts.Namespaces)
+	}
 }
 
 // The run reports in once it has set the options config file status.

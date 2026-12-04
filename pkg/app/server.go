@@ -104,6 +104,8 @@ type runConfig struct {
 
 // WithOptionsConfigFile makes the run use contents as the options config file
 // instead of reading the file. nil contents mean that the file does not exist.
+// Contents are applied whether or not opts.Config names a file; the reload
+// status metrics are only exported for a named file.
 func WithOptionsConfigFile(contents []byte) RunOption {
 	return func(c *runConfig) {
 		c.configFile = contents
@@ -221,7 +223,7 @@ func runKubeStateMetrics(ctx context.Context, opts *options.Options, c runConfig
 	storeBuilder.WithMetrics(ksmMetricsRegistry)
 	got := options.GetConfigFile(*opts)
 	file := filepath.Clean(got)
-	if got != "" && c.configFile != nil {
+	if c.configFile != nil {
 		// NOTE: Config value will override default values of intersecting options.
 		// The wrapper only starts a run with a file it has checked, so a file
 		// that is rejected here was passed in by a caller that cannot reload it.
@@ -229,10 +231,12 @@ func runKubeStateMetrics(ctx context.Context, opts *options.Options, c runConfig
 			return fmt.Errorf("failed to decode options config file %s: %w", got, err)
 		}
 
-		configSuccess.WithLabelValues("config", file).Set(1)
-		configSuccessTime.WithLabelValues("config", file).SetToCurrentTime()
-		hash := md5HashAsMetricValue(c.configFile)
-		configHash.WithLabelValues("config", file).Set(hash)
+		if got != "" {
+			configSuccess.WithLabelValues("config", file).Set(1)
+			configSuccessTime.WithLabelValues("config", file).SetToCurrentTime()
+			hash := md5HashAsMetricValue(c.configFile)
+			configHash.WithLabelValues("config", file).Set(hash)
+		}
 
 		opts = configureResourcesAndMetrics(opts, c.configFile)
 		klog.InfoS("Using config file", "file", got)

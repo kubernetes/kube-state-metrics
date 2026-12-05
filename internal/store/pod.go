@@ -230,10 +230,8 @@ func createPodContainerResourceRequestsFamilyGenerator() generator.FamilyGenerat
 // extraKeys and extraValues must have the same length, and extraKeys must not
 // contain "container", "resource" or "unit", which would duplicate a label.
 func containerResourceMetrics[C any](containers []C, containerResources func(*C) (string, *v1.ResourceRequirements), resources func(v1.ResourceRequirements) v1.ResourceList, extraKeys, extraValues []string) []*metric.Metric {
-	labelKeys := make([]string, 0, len(extraKeys)+3)
-	labelKeys = append(labelKeys, "container")
-	labelKeys = append(labelKeys, extraKeys...)
-	labelKeys = append(labelKeys, "resource", "unit")
+	// labelKeys is built with the first metric: pods often report none.
+	var labelKeys []string
 	ms := []*metric.Metric{}
 	for i := range containers {
 		name, r := containerResources(&containers[i])
@@ -242,6 +240,12 @@ func containerResourceMetrics[C any](containers []C, containerResources func(*C)
 		}
 		for resourceName, val := range resources(*r) {
 			newMetric := func(unit constant.ResourceUnit, value float64) *metric.Metric {
+				if labelKeys == nil {
+					labelKeys = make([]string, 0, len(extraKeys)+3)
+					labelKeys = append(labelKeys, "container")
+					labelKeys = append(labelKeys, extraKeys...)
+					labelKeys = append(labelKeys, "resource", "unit")
+				}
 				labelValues := make([]string, 0, len(extraValues)+3)
 				labelValues = append(labelValues, name)
 				labelValues = append(labelValues, extraValues...)

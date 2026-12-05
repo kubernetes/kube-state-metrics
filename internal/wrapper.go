@@ -100,8 +100,7 @@ func RunKubeStateMetricsWrapper(opts *options.Options) {
 			// Shutting down: do not start another run.
 			return
 		}
-		// A chmod only matters if the file was rejected, it may be readable now.
-		if chmodOnly && serving && !status.isRejected() {
+		if status.ignoresChmod(chmodOnly, serving) {
 			return
 		}
 
@@ -314,11 +313,12 @@ func (s *configStatus) newRun(rejected bool) func(reportRejected func()) {
 	}
 }
 
-// isRejected reports whether the latest run's options config file was rejected.
-func (s *configStatus) isRejected() bool {
+// ignoresChmod reports whether a chmod of the options config file can be
+// ignored. It only matters if the file was rejected, it may be readable now.
+func (s *configStatus) ignoresChmod(chmodOnly, serving bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.rejected
+	return chmodOnly && serving && !s.rejected
 }
 
 // reject marks the options config file as rejected in the latest run, now or

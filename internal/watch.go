@@ -61,13 +61,14 @@ func watchFile(path string, onChange, onChmod func(fsnotify.Event)) (stop func()
 				}
 				isFile := filepath.Clean(event.Name) == file
 				currentFile, _ := filepath.EvalSymlinks(file)
-				if (isFile && (event.Has(fsnotify.Write) || event.Has(fsnotify.Create))) ||
-					(currentFile != "" && currentFile != realFile) {
+				switch {
+				case (isFile && (event.Has(fsnotify.Write) || event.Has(fsnotify.Create))) ||
+					(currentFile != "" && currentFile != realFile):
 					realFile = currentFile
 					onChange(event)
-				} else if isFile && event.Has(fsnotify.Remove) {
+				case isFile && event.Has(fsnotify.Remove):
 					return
-				} else if isFile && event.Has(fsnotify.Chmod) && onChmod != nil {
+				case isFile && event.Has(fsnotify.Chmod) && onChmod != nil:
 					onChmod(event)
 				}
 			case err, ok := <-watcher.Errors:

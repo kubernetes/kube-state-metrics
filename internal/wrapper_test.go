@@ -209,22 +209,28 @@ func TestConfigStatus(t *testing.T) {
 		}
 	})
 
-	t.Run("isRejected follows the latest run", func(t *testing.T) {
+	t.Run("chmod is only handled while rejected or not serving", func(t *testing.T) {
 		s := &configStatus{}
 		s.newRun(false)
-		if s.isRejected() {
-			t.Fatal("expected an accepted file not to be rejected")
+		if !s.ignoresChmod(true, true) {
+			t.Fatal("expected a chmod of an accepted file to be ignored")
+		}
+		if s.ignoresChmod(true, false) {
+			t.Fatal("expected a chmod to be handled while not serving")
+		}
+		if s.ignoresChmod(false, true) {
+			t.Fatal("expected a write never to be ignored")
 		}
 		s.reject()
-		if !s.isRejected() {
-			t.Fatal("expected a rejected reload to be reported")
+		if s.ignoresChmod(true, true) {
+			t.Fatal("expected a chmod of a rejected file to be handled")
 		}
 		s.newRun(true)
-		if !s.isRejected() {
+		if s.ignoresChmod(true, true) {
 			t.Fatal("expected a restart with a rejected file to stay rejected")
 		}
 		s.newRun(false)
-		if s.isRejected() {
+		if !s.ignoresChmod(true, true) {
 			t.Fatal("expected an accepted reload to clear the rejection")
 		}
 	})

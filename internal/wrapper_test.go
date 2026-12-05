@@ -209,6 +209,26 @@ func TestConfigStatus(t *testing.T) {
 		}
 	})
 
+	t.Run("isRejected follows the latest run", func(t *testing.T) {
+		s := &configStatus{}
+		s.newRun(false)
+		if s.isRejected() {
+			t.Fatal("expected an accepted file not to be rejected")
+		}
+		s.reject()
+		if !s.isRejected() {
+			t.Fatal("expected a rejected reload to be reported")
+		}
+		s.newRun(true)
+		if !s.isRejected() {
+			t.Fatal("expected a restart with a rejected file to stay rejected")
+		}
+		s.newRun(false)
+		if s.isRejected() {
+			t.Fatal("expected an accepted reload to clear the rejection")
+		}
+	})
+
 	t.Run("a replaced run cannot report in", func(t *testing.T) {
 		s := &configStatus{}
 		stale := s.newRun(false)

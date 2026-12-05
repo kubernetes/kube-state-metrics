@@ -61,7 +61,7 @@ func RunKubeStateMetricsWrapper(opts *options.Options) {
 
 	// The custom resource config file and the kubeconfig can be set by the
 	// options config file, so the files in effect can change with each reload.
-	var onOptionsChange, onFileChange func(fsnotify.Event)
+	var onOptionsChange, onOptionsChmod, onFileChange func(fsnotify.Event)
 	crcWatch := &movableWatch{name: "Custom resource configuration file"}
 	kubeconfigWatch := &movableWatch{name: "kubeconfig file"}
 
@@ -93,11 +93,15 @@ func RunKubeStateMetricsWrapper(opts *options.Options) {
 	// with, guarded by reloadMu.
 	var current []byte
 	status := &configStatus{}
-	restart := func(e fsnotify.Event, optionsChanged bool) {
+	restart := func(e fsnotify.Event, optionsChanged, chmodOnly bool) {
 		reloadMu.Lock()
 		defer reloadMu.Unlock()
 		if sigCtx.Err() != nil {
 			// Shutting down: do not start another run.
+			return
+		}
+		// A chmod only matters if the file was rejected, it may be readable now.
+		if chmodOnly && serving && !status.isRejected() {
 			return
 		}
 
@@ -153,8 +157,9 @@ func RunKubeStateMetricsWrapper(opts *options.Options) {
 		ctx, cancel = context.WithCancelCause(sigCtx)
 		start(configFile, status.newRun(rejected))
 	}
-	onOptionsChange = func(e fsnotify.Event) { restart(e, true) }
-	onFileChange = func(e fsnotify.Event) { restart(e, false) }
+	onOptionsChange = func(e fsnotify.Event) { restart(e, true, false) }
+	onOptionsChmod = func(e fsnotify.Event) { restart(e, true, true) }
+	onFileChange = func(e fsnotify.Event) { restart(e, false, false) }
 
 	// Registered before any watcher starts, so that a run started by a reload
 	// replaces the initial run's reporter rather than the other way around.
@@ -173,7 +178,7 @@ func RunKubeStateMetricsWrapper(opts *options.Options) {
 	if file := options.GetConfigFile(*opts); file != "" {
 		// Watch the file before reading it, so a write in between triggers a
 		// reload instead of being missed.
-		_, watchErr := watchFile(file, onOptionsChange)
+		_, watchErr := watchFile(file, onOptionsChange, onOptionsChmod)
 		if watchErr != nil {
 			klog.ErrorS(watchErr, "Failed to watch options configuration file", "file", file)
 		}
@@ -266,7 +271,7 @@ func (w *movableWatch) watch(file string, onChange func(fsnotify.Event)) {
 	if file == "" {
 		return
 	}
-	stop, err := watchFile(file, onChange)
+	stop, err := watchFile(file, onChange, nil)
 	if err != nil {
 		klog.ErrorS(err, "Failed to watch "+w.name, "file", file)
 		return
@@ -307,6 +312,13 @@ func (s *configStatus) newRun(rejected bool) func(reportRejected func()) {
 			reportRejected()
 		}
 	}
+}
+
+// isRejected reports whether the latest run's options config file was rejected.
+func (s *configStatus) isRejected() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rejected
 }
 
 // reject marks the options config file as rejected in the latest run, now or

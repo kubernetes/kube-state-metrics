@@ -38,8 +38,8 @@ func readYAMLFile(path string) error {
 // is removed or the returned stop function is called. It watches the parent
 // directory rather than the file itself, so it also sees atomic saves and
 // Kubernetes ConfigMap updates, which swap the ..data symlink instead of
-// writing to the file.
-func watchFile(path string, onChange func(fsnotify.Event)) (stop func(), err error) {
+// writing to the file. onChmod, if set, is called on permission changes.
+func watchFile(path string, onChange, onChmod func(fsnotify.Event)) (stop func(), err error) {
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
 		return nil, err
@@ -67,6 +67,8 @@ func watchFile(path string, onChange func(fsnotify.Event)) (stop func(), err err
 					onChange(event)
 				} else if isFile && event.Has(fsnotify.Remove) {
 					return
+				} else if isFile && event.Has(fsnotify.Chmod) && onChmod != nil {
+					onChmod(event)
 				}
 			case err, ok := <-watcher.Errors:
 				if !ok {

@@ -197,7 +197,7 @@ func createPodContainerResourceLimitsFamilyGenerator() generator.FamilyGenerator
 		wrapPodDefaultLabels(containerResourceLimitsLabelKeys),
 		wrapPodFunc(func(p *v1.Pod) *metric.Family {
 			return &metric.Family{
-				Metrics: containerResourceMetrics(p.Spec.Containers, func(r v1.ResourceRequirements) v1.ResourceList { return r.Limits }, []string{"node"}, []string{p.Spec.NodeName}),
+				Metrics: containerResourceMetrics(p.Spec.Containers, specResources, func(r v1.ResourceRequirements) v1.ResourceList { return r.Limits }, []string{"node"}, []string{p.Spec.NodeName}),
 			}
 		}),
 	)
@@ -215,7 +215,7 @@ func createPodContainerResourceRequestsFamilyGenerator() generator.FamilyGenerat
 		wrapPodDefaultLabels(containerResourceRequestsLabelKeys),
 		wrapPodFunc(func(p *v1.Pod) *metric.Family {
 			return &metric.Family{
-				Metrics: containerResourceMetrics(p.Spec.Containers, func(r v1.ResourceRequirements) v1.ResourceList { return r.Requests }, []string{"node"}, []string{p.Spec.NodeName}),
+				Metrics: containerResourceMetrics(p.Spec.Containers, specResources, func(r v1.ResourceRequirements) v1.ResourceList { return r.Requests }, []string{"node"}, []string{p.Spec.NodeName}),
 			}
 		}),
 	)
@@ -223,22 +223,27 @@ func createPodContainerResourceRequestsFamilyGenerator() generator.FamilyGenerat
 
 // containerResourceMetrics returns one metric per resource that resources
 // selects from each container, labelled with the container, the given extra
-// labels, the resource and its unit. Resources without a known unit are
-// skipped.
+// labels, the resource and its unit. containerResources gives a container's
+// name and resources, or nil resources to skip it. Resources without a known
+// unit are skipped.
 //
 // extraKeys and extraValues must have the same length, and extraKeys must not
 // contain "container", "resource" or "unit", which would duplicate a label.
-func containerResourceMetrics(containers []v1.Container, resources func(v1.ResourceRequirements) v1.ResourceList, extraKeys, extraValues []string) []*metric.Metric {
+func containerResourceMetrics[C any](containers []C, containerResources func(*C) (string, *v1.ResourceRequirements), resources func(v1.ResourceRequirements) v1.ResourceList, extraKeys, extraValues []string) []*metric.Metric {
 	labelKeys := make([]string, 0, len(extraKeys)+3)
 	labelKeys = append(labelKeys, "container")
 	labelKeys = append(labelKeys, extraKeys...)
 	labelKeys = append(labelKeys, "resource", "unit")
 	ms := []*metric.Metric{}
-	for _, c := range containers {
-		for resourceName, val := range resources(c.Resources) {
+	for i := range containers {
+		name, r := containerResources(&containers[i])
+		if r == nil {
+			continue
+		}
+		for resourceName, val := range resources(*r) {
 			newMetric := func(unit constant.ResourceUnit, value float64) *metric.Metric {
 				labelValues := make([]string, 0, len(extraValues)+3)
-				labelValues = append(labelValues, c.Name)
+				labelValues = append(labelValues, name)
 				labelValues = append(labelValues, extraValues...)
 				labelValues = append(labelValues, SanitizeLabelName(string(resourceName)), string(unit))
 				return &metric.Metric{LabelKeys: labelKeys, LabelValues: labelValues, Value: value}
@@ -273,7 +278,7 @@ func createPodContainerStatusResourceLimitsFamilyGenerator() generator.FamilyGen
 		"",
 		wrapPodFunc(func(p *v1.Pod) *metric.Family {
 			return &metric.Family{
-				Metrics: containerResourceMetrics(containerStatusResources(p.Status.ContainerStatuses), func(r v1.ResourceRequirements) v1.ResourceList { return r.Limits }, []string{"node"}, []string{p.Spec.NodeName}),
+				Metrics: containerResourceMetrics(p.Status.ContainerStatuses, runningStatusResources, func(r v1.ResourceRequirements) v1.ResourceList { return r.Limits }, []string{"node"}, []string{p.Spec.NodeName}),
 			}
 		}),
 	)
@@ -288,13 +293,12 @@ func createPodContainerStatusResourceRequestsFamilyGenerator() generator.FamilyG
 		"",
 		wrapPodFunc(func(p *v1.Pod) *metric.Family {
 			return &metric.Family{
-				Metrics: containerResourceMetrics(containerStatusResources(p.Status.ContainerStatuses), func(r v1.ResourceRequirements) v1.ResourceList { return r.Requests }, []string{"node"}, []string{p.Spec.NodeName}),
+				Metrics: containerResourceMetrics(p.Status.ContainerStatuses, runningStatusResources, func(r v1.ResourceRequirements) v1.ResourceList { return r.Requests }, []string{"node"}, []string{p.Spec.NodeName}),
 			}
 		}),
 	)
 }
 
-// Sidecars, init containers that keep running, can be resized in place too.
 func createPodInitContainerStatusResourceLimitsFamilyGenerator() generator.FamilyGenerator {
 	return *generator.NewFamilyGeneratorWithStability(
 		"kube_pod_init_container_status_resource_limits",
@@ -304,7 +308,7 @@ func createPodInitContainerStatusResourceLimitsFamilyGenerator() generator.Famil
 		"",
 		wrapPodFunc(func(p *v1.Pod) *metric.Family {
 			return &metric.Family{
-				Metrics: containerResourceMetrics(containerStatusResources(p.Status.InitContainerStatuses), func(r v1.ResourceRequirements) v1.ResourceList { return r.Limits }, nil, nil),
+				Metrics: containerResourceMetrics(p.Status.InitContainerStatuses, runningStatusResources, func(r v1.ResourceRequirements) v1.ResourceList { return r.Limits }, nil, nil),
 			}
 		}),
 	)
@@ -319,26 +323,28 @@ func createPodInitContainerStatusResourceRequestsFamilyGenerator() generator.Fam
 		"",
 		wrapPodFunc(func(p *v1.Pod) *metric.Family {
 			return &metric.Family{
-				Metrics: containerResourceMetrics(containerStatusResources(p.Status.InitContainerStatuses), func(r v1.ResourceRequirements) v1.ResourceList { return r.Requests }, nil, nil),
+				Metrics: containerResourceMetrics(p.Status.InitContainerStatuses, runningStatusResources, func(r v1.ResourceRequirements) v1.ResourceList { return r.Requests }, nil, nil),
 			}
 		}),
 	)
 }
 
-// containerStatusResources returns the running containers whose status
-// reports their resources, with those resources, so that
-// containerResourceMetrics can report them like the ones in the spec. The
-// kubelet reports them with in-place pod resize enabled, for a container that
-// is not running as the resources allocated to it, which says nothing about
-// what is applied: such containers are left out.
-func containerStatusResources(statuses []v1.ContainerStatus) []v1.Container {
-	var containers []v1.Container
-	for _, cs := range statuses {
-		if cs.Resources != nil && cs.State.Running != nil {
-			containers = append(containers, v1.Container{Name: cs.Name, Resources: *cs.Resources})
-		}
+// specResources returns the name and resources of a container in a pod spec.
+func specResources(c *v1.Container) (string, *v1.ResourceRequirements) {
+	return c.Name, &c.Resources
+}
+
+// runningStatusResources returns the name and status resources of a running
+// container, sidecars included. With in-place pod resize the kubelet reports
+// what it applied to a running container. For a container that is not running
+// it reports the allocated resources instead, which says nothing about what is
+// applied, so it returns no resources for those, nor for a status that reports
+// none.
+func runningStatusResources(cs *v1.ContainerStatus) (string, *v1.ResourceRequirements) {
+	if cs.State.Running == nil {
+		return cs.Name, nil
 	}
-	return containers
+	return cs.Name, cs.Resources
 }
 
 func createPodContainerStateStartedFamilyGenerator() generator.FamilyGenerator {
@@ -880,7 +886,7 @@ func createPodInitContainerResourceLimitsFamilyGenerator() generator.FamilyGener
 		"",
 		wrapPodFunc(func(p *v1.Pod) *metric.Family {
 			return &metric.Family{
-				Metrics: containerResourceMetrics(p.Spec.InitContainers, func(r v1.ResourceRequirements) v1.ResourceList { return r.Limits }, nil, nil),
+				Metrics: containerResourceMetrics(p.Spec.InitContainers, specResources, func(r v1.ResourceRequirements) v1.ResourceList { return r.Limits }, nil, nil),
 			}
 		}),
 	)
@@ -895,7 +901,7 @@ func createPodInitContainerResourceRequestsFamilyGenerator() generator.FamilyGen
 		"",
 		wrapPodFunc(func(p *v1.Pod) *metric.Family {
 			return &metric.Family{
-				Metrics: containerResourceMetrics(p.Spec.InitContainers, func(r v1.ResourceRequirements) v1.ResourceList { return r.Requests }, nil, nil),
+				Metrics: containerResourceMetrics(p.Spec.InitContainers, specResources, func(r v1.ResourceRequirements) v1.ResourceList { return r.Requests }, nil, nil),
 			}
 		}),
 	)

@@ -2538,6 +2538,10 @@ func TestPodStore(t *testing.T) {
 							Name:      "container2",
 							Resources: v1.ResourceRequirements{Requests: v1.ResourceList{v1.ResourceCPU: resource.MustParse("20m")}},
 						},
+						{
+							Name:      "container3",
+							Resources: v1.ResourceRequirements{Requests: v1.ResourceList{v1.ResourceCPU: resource.MustParse("30m")}},
+						},
 					},
 				},
 				Status: v1.PodStatus{
@@ -2576,6 +2580,11 @@ func TestPodStore(t *testing.T) {
 							State:     v1.ContainerState{Terminated: &v1.ContainerStateTerminated{ExitCode: 0}},
 							Resources: &v1.ResourceRequirements{Requests: v1.ResourceList{v1.ResourceCPU: resource.MustParse("20m")}},
 						},
+						// A kubelet without in-place pod resize reports no resources.
+						{
+							Name:  "container3",
+							State: v1.ContainerState{Running: &v1.ContainerStateRunning{}},
+						},
 					},
 				},
 			},
@@ -2593,6 +2602,7 @@ func TestPodStore(t *testing.T) {
 				kube_pod_container_resource_requests{container="container1",namespace="ns1",node="node1",pod="pod-resize",resource="cpu",uid="uid-resize",unit="core"} 0.1
 				kube_pod_container_resource_requests{container="container1",namespace="ns1",node="node1",pod="pod-resize",resource="memory",uid="uid-resize",unit="byte"} 1.048576e+08
 				kube_pod_container_resource_requests{container="container2",namespace="ns1",node="node1",pod="pod-resize",resource="cpu",uid="uid-resize",unit="core"} 0.02
+				kube_pod_container_resource_requests{container="container3",namespace="ns1",node="node1",pod="pod-resize",resource="cpu",uid="uid-resize",unit="core"} 0.03
 				kube_pod_container_status_resource_limits{container="container1",namespace="ns1",node="node1",pod="pod-resize",resource="cpu",uid="uid-resize",unit="core"} 0.4
 				kube_pod_container_status_resource_limits{container="container1",namespace="ns1",node="node1",pod="pod-resize",resource="memory",uid="uid-resize",unit="byte"} 2.097152e+08
 				kube_pod_container_status_resource_requests{container="container1",namespace="ns1",node="node1",pod="pod-resize",resource="cpu",uid="uid-resize",unit="core"} 0.2
@@ -2720,6 +2730,27 @@ func BenchmarkPodStore(b *testing.B) {
 		if len(families) != expectedFamilies {
 			b.Fatalf("expected %d but got %v", expectedFamilies, len(families))
 		}
+	}
+}
+
+// BenchmarkPodStoreResources generates the families of a pod whose containers
+// set resources and whose kubelet reports them in the container status.
+func BenchmarkPodStoreResources(b *testing.B) {
+	b.ReportAllocs()
+
+	f := generator.ComposeMetricGenFuncs(podMetricFamilies(nil, nil))
+	pod := benchmarkPod()
+	resources := v1.ResourceRequirements{
+		Requests: v1.ResourceList{v1.ResourceCPU: resource.MustParse("100m"), v1.ResourceMemory: resource.MustParse("100Mi")},
+		Limits:   v1.ResourceList{v1.ResourceCPU: resource.MustParse("200m"), v1.ResourceMemory: resource.MustParse("200Mi")},
+	}
+	for i := range pod.Spec.Containers {
+		pod.Spec.Containers[i].Resources = resources
+		pod.Status.ContainerStatuses[i].Resources = &resources
+	}
+
+	for b.Loop() {
+		f(pod)
 	}
 }
 

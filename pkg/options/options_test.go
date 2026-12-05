@@ -25,7 +25,6 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-
 	yaml "sigs.k8s.io/yaml/goyaml.v3"
 )
 
@@ -290,5 +289,40 @@ func TestOptionsClone(t *testing.T) {
 	}
 	if opts.Port != 8080 {
 		t.Errorf("Port changed through clone: %d", opts.Port)
+	}
+}
+
+func TestLabelSelectorConfiguration(t *testing.T) {
+	tests := []struct {
+		name   string
+		args   []string
+		config string
+		want   string
+	}{
+		{name: "default"},
+		{name: "flag", args: []string{"--label-selector=team in (payments,infra),!disabled"}, want: "team in (payments,infra),!disabled"},
+		{name: "yaml", config: "label_selector: team=config", want: "team=config"},
+		{name: "empty flag", args: []string{"--label-selector="}},
+		{name: "yaml overrides flag", args: []string{"--label-selector=team=flag"}, config: "label_selector: team=config", want: "team=config"},
+		{name: "empty yaml clears flag", args: []string{"--label-selector=team=flag"}, config: "label_selector: ''"},
+		{name: "unrelated yaml preserves flag", args: []string{"--label-selector=team=flag"}, config: "host: localhost", want: "team=flag"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			opts := NewOptions()
+			cmd := &cobra.Command{Use: "test", Run: func(_ *cobra.Command, _ []string) {}}
+			opts.AddFlags(cmd)
+			// An explicit empty slice prevents Cobra from falling back to os.Args.
+			cmd.SetArgs(append([]string{}, tt.args...))
+			if err := opts.Parse(); err != nil {
+				t.Fatal(err)
+			}
+			if err := yaml.Unmarshal([]byte(tt.config), opts); err != nil {
+				t.Fatal(err)
+			}
+			if opts.LabelSelector != tt.want {
+				t.Fatalf("selector = %q, want %q", opts.LabelSelector, tt.want)
+			}
+		})
 	}
 }

@@ -23,8 +23,47 @@ import (
 
 	"k8s.io/kube-state-metrics/v2/pkg/metric"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic/fake"
+	clienttesting "k8s.io/client-go/testing"
 )
+
+func TestCustomResourceListWatchLabelSelector(t *testing.T) {
+	gvr := schema.GroupVersionResource{Group: "example.test", Version: "v1", Resource: "widgets"}
+	for _, selector := range []string{"", "team=payments"} {
+		t.Run(selector, func(t *testing.T) {
+			client := fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{gvr: "WidgetList"})
+			factory := customResourceMetrics{}
+			lw := factory.ListWatch(client.Resource(gvr), "ns1", "metadata.name=sample", selector)
+			if _, err := lw.List(metav1.ListOptions{}); err != nil { //nolint:staticcheck
+				t.Fatal(err)
+			}
+			watcher, err := lw.Watch(metav1.ListOptions{}) //nolint:staticcheck
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer watcher.Stop()
+			for _, action := range client.Actions() {
+				var labelSelector, fieldSelector string
+				switch a := action.(type) {
+				case clienttesting.ListAction:
+					labelSelector = a.GetListRestrictions().Labels.String()
+					fieldSelector = a.GetListRestrictions().Fields.String()
+				case clienttesting.WatchAction:
+					labelSelector = a.GetWatchRestrictions().Labels.String()
+					fieldSelector = a.GetWatchRestrictions().Fields.String()
+				default:
+					t.Fatalf("unexpected action %T", action)
+				}
+				if labelSelector != selector || fieldSelector != "metadata.name=sample" || action.GetNamespace() != "ns1" {
+					t.Errorf("%s: namespace=%q, field selector=%q, label selector=%q", action.GetVerb(), action.GetNamespace(), fieldSelector, labelSelector)
+				}
+			}
+		})
+	}
+}
 
 func TestNewCustomResourceMetrics(t *testing.T) {
 

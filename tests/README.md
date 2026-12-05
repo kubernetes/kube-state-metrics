@@ -13,3 +13,19 @@ To run the e2e tests locally run the following command:
 ```bash
 ./tests/e2e.sh
 ```
+
+## Label selector integration test
+
+The label selector integration test starts an isolated API server and etcd using
+controller-runtime's envtest. It exercises collection of built-in and custom
+resources, label changes, and YAML configuration reloads. It does not use your
+current Kubernetes context.
+
+Point `KUBEBUILDER_ASSETS` at a directory containing compatible `kube-apiserver`
+and `etcd` binaries, then run:
+
+```bash
+KUBEBUILDER_ASSETS=/path/to/envtest/binaries go test -race -v ./tests/e2e/label_selector_test.go
+```
+
+The integration test is skipped when `KUBEBUILDER_ASSETS` is unset.

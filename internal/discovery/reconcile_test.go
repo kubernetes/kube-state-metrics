@@ -49,7 +49,7 @@ func (f fakeFactory) ExpectedType() any {
 	return u
 }
 
-func (f fakeFactory) ListWatch(any, string, string) cache.ListerWatcher { return nil }
+func (f fakeFactory) ListWatch(any, string, string, string) cache.ListerWatcher { return nil }
 
 // fakeStore counts rebuilds instead of building stores. onConfigure, if set,
 // runs where the metrics handler would build the stores.

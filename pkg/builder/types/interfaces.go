@@ -36,6 +36,7 @@ type BuilderInterface interface {
 	WithEnabledResources(c []string) error
 	WithNamespaces(n options.NamespaceList)
 	WithFieldSelectorFilter(fieldSelectors string)
+	WithLabelSelectorFilter(selector string) error
 	WithSharding(shard int32, totalShards int)
 	WithContext(ctx context.Context)
 	WithKubeClient(c clientset.Interface)
@@ -62,7 +63,7 @@ type CustomResourceReplacer interface {
 // BuildStoresFunc function signature that is used to return a list of cache.Store
 type BuildStoresFunc func(metricFamilies []generator.FamilyGenerator,
 	expectedType any,
-	listWatchFunc func(kubeClient clientset.Interface, ns string, fieldSelector string) cache.ListerWatcher,
+	listWatchFunc func(kubeClient clientset.Interface, ns string, fieldSelector string, labelSelector string) cache.ListerWatcher,
 	useAPIServerCache bool, limit int64,
 ) []cache.Store
 
@@ -70,7 +71,7 @@ type BuildStoresFunc func(metricFamilies []generator.FamilyGenerator,
 type BuildCustomResourceStoresFunc func(resourceName string,
 	metricFamilies []generator.FamilyGenerator,
 	expectedType any,
-	listWatchFunc func(customResourceClient any, ns string, fieldSelector string) cache.ListerWatcher,
+	listWatchFunc func(customResourceClient any, ns string, fieldSelector string, labelSelector string) cache.ListerWatcher,
 	useAPIServerCache bool, limit int64,
 ) []cache.Store
 

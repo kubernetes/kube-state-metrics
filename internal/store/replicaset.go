@@ -123,6 +123,22 @@ func replicaSetMetricFamilies(allowAnnotationsList, allowLabelsList []string) []
 			}),
 		),
 		*generator.NewFamilyGeneratorWithStability(
+			"kube_replicaset_status_available_replicas",
+			"The number of available replicas per ReplicaSet.",
+			metric.Gauge,
+			basemetrics.ALPHA,
+			"",
+			wrapReplicaSetFunc(func(r *v1.ReplicaSet) *metric.Family {
+				return &metric.Family{
+					Metrics: []*metric.Metric{
+						{
+							Value: float64(r.Status.AvailableReplicas),
+						},
+					},
+				}
+			}),
+		),
+		*generator.NewFamilyGeneratorWithStability(
 			"kube_replicaset_status_terminating_replicas",
 			"The number of terminating replicas per ReplicaSet.",
 			metric.Gauge,

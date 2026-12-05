@@ -223,8 +223,8 @@ func TestFullScrapeCycle(t *testing.T) {
 # HELP kube_pod_container_status_last_terminated_reason Describes the last reason the container was in terminated state.
 # HELP kube_pod_container_status_last_terminated_timestamp Last terminated time for a pod container in unix timestamp.
 # HELP kube_pod_container_status_ready [STABLE] Describes whether the containers readiness check succeeded.
-# HELP kube_pod_container_status_resource_limits The limit resources currently allocated to a container
-# HELP kube_pod_container_status_resource_requests The request resources currently allocated to a container
+# HELP kube_pod_container_status_resource_limits The resource limits currently applied to the running container, as reported by the kubelet.
+# HELP kube_pod_container_status_resource_requests The resource requests currently applied to the running container, as reported by the kubelet.
 # HELP kube_pod_container_status_restarts_total [STABLE] The number of container restarts per container.
 # HELP kube_pod_container_status_running [STABLE] Describes whether the container is currently in running state.
 # HELP kube_pod_container_status_terminated [STABLE] Describes whether the container is currently in terminated state.
@@ -242,6 +242,8 @@ func TestFullScrapeCycle(t *testing.T) {
 # HELP kube_pod_init_container_status_last_terminated_reason Describes the last reason the init container was in terminated state.
 # HELP kube_pod_init_container_status_last_terminated_timestamp Last terminated time for a pod init container in unix timestamp.
 # HELP kube_pod_init_container_status_ready [STABLE] Describes whether the init containers readiness check succeeded.
+# HELP kube_pod_init_container_status_resource_limits The resource limits currently applied to the running init container, such as a sidecar, as reported by the kubelet.
+# HELP kube_pod_init_container_status_resource_requests The resource requests currently applied to the running init container, such as a sidecar, as reported by the kubelet.
 # HELP kube_pod_init_container_status_restarts_total [STABLE] The number of restarts for the init container.
 # HELP kube_pod_init_container_status_running [STABLE] Describes whether the init container is currently in running state.
 # HELP kube_pod_init_container_status_terminated [STABLE] Describes whether the init container is currently in terminated state.
@@ -303,6 +305,8 @@ func TestFullScrapeCycle(t *testing.T) {
 # TYPE kube_pod_init_container_status_last_terminated_reason gauge
 # TYPE kube_pod_init_container_status_last_terminated_timestamp gauge
 # TYPE kube_pod_init_container_status_ready gauge
+# TYPE kube_pod_init_container_status_resource_limits gauge
+# TYPE kube_pod_init_container_status_resource_requests gauge
 # TYPE kube_pod_init_container_status_restarts_total counter
 # TYPE kube_pod_init_container_status_running gauge
 # TYPE kube_pod_init_container_status_terminated gauge

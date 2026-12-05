@@ -74,6 +74,8 @@ func podMetricFamilies(allowAnnotationsList, allowLabelsList []string) []generat
 		createPodInitContainerInfoFamilyGenerator(),
 		createPodInitContainerResourceLimitsFamilyGenerator(),
 		createPodInitContainerResourceRequestsFamilyGenerator(),
+		createPodInitContainerStatusResourceLimitsFamilyGenerator(),
+		createPodInitContainerStatusResourceRequestsFamilyGenerator(),
 		createPodInitContainerStateStartedFamilyGenerator(),
 		createPodInitContainerStatusLastTerminatedReasonFamilyGenerator(),
 		createPodInitContainerStatusLastTerminatedExitCodeFamilyGenerator(),
@@ -265,7 +267,7 @@ func containerResourceMetrics(containers []v1.Container, resources func(v1.Resou
 func createPodContainerStatusResourceLimitsFamilyGenerator() generator.FamilyGenerator {
 	return *generator.NewFamilyGeneratorWithStability(
 		"kube_pod_container_status_resource_limits",
-		"The limit resources currently allocated to a container",
+		"The resource limits currently applied to the running container, as reported by the kubelet.",
 		metric.Gauge,
 		basemetrics.ALPHA,
 		"",
@@ -280,7 +282,7 @@ func createPodContainerStatusResourceLimitsFamilyGenerator() generator.FamilyGen
 func createPodContainerStatusResourceRequestsFamilyGenerator() generator.FamilyGenerator {
 	return *generator.NewFamilyGeneratorWithStability(
 		"kube_pod_container_status_resource_requests",
-		"The request resources currently allocated to a container",
+		"The resource requests currently applied to the running container, as reported by the kubelet.",
 		metric.Gauge,
 		basemetrics.ALPHA,
 		"",
@@ -292,18 +294,53 @@ func createPodContainerStatusResourceRequestsFamilyGenerator() generator.FamilyG
 	)
 }
 
-// containerStatusResources returns the containers whose status reports their
-// resources, with those resources, so that containerResourceMetrics can
-// report them like the ones in the spec.
+// Sidecars, init containers that keep running, can be resized in place too.
+func createPodInitContainerStatusResourceLimitsFamilyGenerator() generator.FamilyGenerator {
+	return *generator.NewFamilyGeneratorWithStability(
+		"kube_pod_init_container_status_resource_limits",
+		"The resource limits currently applied to the running init container, such as a sidecar, as reported by the kubelet.",
+		metric.Gauge,
+		basemetrics.ALPHA,
+		"",
+		wrapPodFunc(func(p *v1.Pod) *metric.Family {
+			return &metric.Family{
+				Metrics: containerResourceMetrics(containerStatusResources(p.Status.InitContainerStatuses), func(r v1.ResourceRequirements) v1.ResourceList { return r.Limits }, nil, nil),
+			}
+		}),
+	)
+}
+
+func createPodInitContainerStatusResourceRequestsFamilyGenerator() generator.FamilyGenerator {
+	return *generator.NewFamilyGeneratorWithStability(
+		"kube_pod_init_container_status_resource_requests",
+		"The resource requests currently applied to the running init container, such as a sidecar, as reported by the kubelet.",
+		metric.Gauge,
+		basemetrics.ALPHA,
+		"",
+		wrapPodFunc(func(p *v1.Pod) *metric.Family {
+			return &metric.Family{
+				Metrics: containerResourceMetrics(containerStatusResources(p.Status.InitContainerStatuses), func(r v1.ResourceRequirements) v1.ResourceList { return r.Requests }, nil, nil),
+			}
+		}),
+	)
+}
+
+// containerStatusResources returns the running containers whose status
+// reports their resources, with those resources, so that
+// containerResourceMetrics can report them like the ones in the spec. The
+// kubelet reports them with in-place pod resize enabled, for a container that
+// is not running as the resources allocated to it, which says nothing about
+// what is applied: such containers are left out.
 func containerStatusResources(statuses []v1.ContainerStatus) []v1.Container {
-	containers := make([]v1.Container, 0, len(statuses))
+	var containers []v1.Container
 	for _, cs := range statuses {
-		if cs.Resources != nil {
+		if cs.Resources != nil && cs.State.Running != nil {
 			containers = append(containers, v1.Container{Name: cs.Name, Resources: *cs.Resources})
 		}
 	}
 	return containers
 }
+
 func createPodContainerStateStartedFamilyGenerator() generator.FamilyGenerator {
 	containerStateStartedLabelKeys := []string{"container"}
 

@@ -101,18 +101,20 @@ type RegistryFactory interface {
 	//
 	// Example:
 	//
-	// func (f *FooFactory) ListWatch(customResourceClient interface{}, ns string, fieldSelector string) cache.ListerWatcher {
+	// func (f *FooFactory) ListWatch(customResourceClient interface{}, ns string, fieldSelector string, labelSelector string) cache.ListerWatcher {
 	// 	client := customResourceClient.(*clientset.Clientset)
 	//	return &cache.ListWatch{
 	//		ListFunc: func(opts metav1.ListOptions) (runtime.Object, error) {
 	//			opts.FieldSelector = fieldSelector
+	//			opts.LabelSelector = labelSelector
 	//			return client.SamplecontrollerV1alpha1().Foos(ns).List(context.Background(), opts)
 	//		},
 	//		WatchFunc: func(opts metav1.ListOptions) (watch.Interface, error) {
 	//			opts.FieldSelector = fieldSelector
+	//			opts.LabelSelector = labelSelector
 	//			return client.SamplecontrollerV1alpha1().Foos(ns).Watch(context.Background(), opts)
 	//		},
 	//	}
 	// }
-	ListWatch(customResourceClient any, ns string, fieldSelector string) cache.ListerWatcher
+	ListWatch(customResourceClient any, ns string, fieldSelector string, labelSelector string) cache.ListerWatcher
 }

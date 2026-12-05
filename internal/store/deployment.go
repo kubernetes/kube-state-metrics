@@ -471,13 +471,15 @@ func wrapDeploymentFunc(f func(*v1.Deployment) *metric.Family) func(any) *metric
 	}
 }
 
-func createDeploymentListWatch(kubeClient clientset.Interface, ns string, fieldSelector string) cache.ListerWatcher {
+func createDeploymentListWatch(kubeClient clientset.Interface, ns string, fieldSelector string, labelSelector string) cache.ListerWatcher {
 	return &cache.ListWatch{
 		ListFunc: func(opts metav1.ListOptions) (runtime.Object, error) {
+			opts.LabelSelector = labelSelector
 			opts.FieldSelector = fieldSelector
 			return kubeClient.AppsV1().Deployments(ns).List(context.TODO(), opts)
 		},
 		WatchFunc: func(opts metav1.ListOptions) (watch.Interface, error) {
+			opts.LabelSelector = labelSelector
 			opts.FieldSelector = fieldSelector
 			return kubeClient.AppsV1().Deployments(ns).Watch(context.TODO(), opts)
 		},

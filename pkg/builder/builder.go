@@ -80,6 +80,12 @@ func (b *Builder) WithFieldSelectorFilter(fieldSelectorFilter string) {
 	b.internal.WithFieldSelectorFilter(fieldSelectorFilter)
 }
 
+// WithLabelSelectorFilter restricts collected objects by their metadata labels.
+// It must be configured before building stores.
+func (b *Builder) WithLabelSelectorFilter(selector string) error {
+	return b.internal.WithLabelSelectorFilter(selector)
+}
+
 // WithSharding sets the shard and totalShards property of a Builder.
 func (b *Builder) WithSharding(shard int32, totalShards int) {
 	b.internal.WithSharding(shard, totalShards)

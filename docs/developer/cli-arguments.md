@@ -19,6 +19,41 @@ spec:
           - '--apiserver=<APISERVER>'
 ```
 
+## Filtering objects by label
+
+Use `--label-selector` to collect only objects whose `metadata.labels` match a
+Kubernetes label selector:
+
+```sh
+kube-state-metrics --label-selector='team=payments,environment in (production,staging)'
+```
+
+Alternatively, set the `label_selector` key in the options YAML file passed
+with `--config`:
+
+```yaml
+label_selector: 'team=payments'
+```
+
+An explicitly configured YAML value overrides the command-line flag. The default
+is an empty selector, matching all objects. An explicit empty YAML value clears
+a selector supplied through the flag.
+YAML changes use the existing configuration reload mechanism. Invalid selectors
+cause startup or reload to fail with a configuration error.
+
+The selector applies to list and watch requests for every enabled built-in and
+custom resource, including cluster-scoped resources such as nodes and namespaces.
+Each object's own labels are evaluated; labels on its namespace or owner are not
+inherited. Standard Kubernetes selector syntax is supported, including equality,
+set membership, existence, and nonexistence. Some operators, such as `!=` and
+`notin`, also match objects without the specified label.
+
+Objects begin or stop producing metrics when their labels begin or stop matching.
+Existing namespace restrictions, node filters, and sharding also apply. The
+selector is independent of `--metric-labels-allowlist`: labels used for selection
+do not need to be exposed in metrics. KSM self-metrics and the operational watches
+used for resource discovery and autosharding are unaffected.
+
 ## Available options
 
 <!-- markdownlint-disable blanks-around-fences -->
@@ -55,6 +90,7 @@ Flags:
   -h, --help                                                 Print Help text
       --host string                                          Host to expose metrics on. (default "::")
       --kubeconfig string                                    Absolute path to the kubeconfig file
+      --label-selector string                                Kubernetes label selector restricting objects listed, watched, and exposed in metrics across all resources. An empty selector matches all objects.
       --legacy_stderr_threshold_behavior                     If true, stderrthreshold is ignored when logtostderr=true (legacy behavior). If false, stderrthreshold is honored even when logtostderr=true (default true)
       --log_backtrace_at traceLocation                       when logging hits line file:N, emit a stack trace (default :0)
       --log_dir string                                       If non-empty, write log files in this directory (no effect when -logtostderr=true)

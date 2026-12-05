@@ -378,13 +378,15 @@ func wrapCronJobFunc(f func(*batchv1.CronJob) *metric.Family) func(any) *metric.
 	}
 }
 
-func createCronJobListWatch(kubeClient clientset.Interface, ns string, fieldSelector string) cache.ListerWatcher {
+func createCronJobListWatch(kubeClient clientset.Interface, ns string, fieldSelector string, labelSelector string) cache.ListerWatcher {
 	return &cache.ListWatch{
 		ListFunc: func(opts metav1.ListOptions) (runtime.Object, error) {
+			opts.LabelSelector = labelSelector
 			opts.FieldSelector = fieldSelector
 			return kubeClient.BatchV1().CronJobs(ns).List(context.TODO(), opts)
 		},
 		WatchFunc: func(opts metav1.ListOptions) (watch.Interface, error) {
+			opts.LabelSelector = labelSelector
 			opts.FieldSelector = fieldSelector
 			return kubeClient.BatchV1().CronJobs(ns).Watch(context.TODO(), opts)
 		},

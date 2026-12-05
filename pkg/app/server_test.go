@@ -1021,15 +1021,17 @@ func (f *fooFactory) ExpectedType() any {
 	return &samplev1alpha1.Foo{}
 }
 
-func (f *fooFactory) ListWatch(customResourceClient any, ns string, fieldSelector string) cache.ListerWatcher {
+func (f *fooFactory) ListWatch(customResourceClient any, ns string, fieldSelector string, labelSelector string) cache.ListerWatcher {
 	client := customResourceClient.(*samplefake.Clientset)
 	return &cache.ListWatch{
 		ListFunc: func(opts metav1.ListOptions) (runtime.Object, error) {
 			opts.FieldSelector = fieldSelector
+			opts.LabelSelector = labelSelector
 			return client.SamplecontrollerV1alpha1().Foos(ns).List(context.Background(), opts)
 		},
 		WatchFunc: func(opts metav1.ListOptions) (watch.Interface, error) {
 			opts.FieldSelector = fieldSelector
+			opts.LabelSelector = labelSelector
 			return client.SamplecontrollerV1alpha1().Foos(ns).Watch(context.Background(), opts)
 		},
 	}
@@ -1424,6 +1426,31 @@ func TestShutdownDelaySkippedOnReload(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := shutdownDelay(tc.ctx, delay); got != tc.want {
 				t.Fatalf("shutdownDelay() = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestInvalidLabelSelectorRejectedBeforeClientSetup(t *testing.T) {
+	for _, fromConfig := range []bool{false, true} {
+		name := "options"
+		if fromConfig {
+			name = "yaml"
+		}
+		t.Run(name, func(t *testing.T) {
+			opts := options.NewOptions()
+			opts.Kubeconfig = filepath.Join(t.TempDir(), "missing-kubeconfig")
+			opts.LabelSelector = "team in ("
+			if fromConfig {
+				opts.LabelSelector = "team=valid"
+				opts.Config = filepath.Join(t.TempDir(), "config.yaml")
+				if err := os.WriteFile(opts.Config, []byte("label_selector: 'team in ('\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := RunKubeStateMetrics(context.Background(), opts)
+			if err == nil || !strings.Contains(err.Error(), "invalid label selector") {
+				t.Fatalf("expected selector error before kubeconfig error, got %v", err)
 			}
 		})
 	}

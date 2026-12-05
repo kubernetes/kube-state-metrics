@@ -197,7 +197,7 @@ func createPodContainerResourceLimitsFamilyGenerator() generator.FamilyGenerator
 		wrapPodDefaultLabels(containerResourceLimitsLabelKeys),
 		wrapPodFunc(func(p *v1.Pod) *metric.Family {
 			return &metric.Family{
-				Metrics: containerResourceMetrics(p.Spec.Containers, specResources, func(r v1.ResourceRequirements) v1.ResourceList { return r.Limits }, []string{"node"}, []string{p.Spec.NodeName}),
+				Metrics: containerResourceMetrics(p.Spec.Containers, specResources, resourceLimits, []string{"node"}, []string{p.Spec.NodeName}),
 			}
 		}),
 	)
@@ -215,7 +215,7 @@ func createPodContainerResourceRequestsFamilyGenerator() generator.FamilyGenerat
 		wrapPodDefaultLabels(containerResourceRequestsLabelKeys),
 		wrapPodFunc(func(p *v1.Pod) *metric.Family {
 			return &metric.Family{
-				Metrics: containerResourceMetrics(p.Spec.Containers, specResources, func(r v1.ResourceRequirements) v1.ResourceList { return r.Requests }, []string{"node"}, []string{p.Spec.NodeName}),
+				Metrics: containerResourceMetrics(p.Spec.Containers, specResources, resourceRequests, []string{"node"}, []string{p.Spec.NodeName}),
 			}
 		}),
 	)
@@ -278,7 +278,7 @@ func createPodContainerStatusResourceLimitsFamilyGenerator() generator.FamilyGen
 		"",
 		wrapPodFunc(func(p *v1.Pod) *metric.Family {
 			return &metric.Family{
-				Metrics: containerResourceMetrics(p.Status.ContainerStatuses, runningStatusResources, func(r v1.ResourceRequirements) v1.ResourceList { return r.Limits }, []string{"node"}, []string{p.Spec.NodeName}),
+				Metrics: containerResourceMetrics(p.Status.ContainerStatuses, runningStatusResources, resourceLimits, []string{"node"}, []string{p.Spec.NodeName}),
 			}
 		}),
 	)
@@ -293,7 +293,7 @@ func createPodContainerStatusResourceRequestsFamilyGenerator() generator.FamilyG
 		"",
 		wrapPodFunc(func(p *v1.Pod) *metric.Family {
 			return &metric.Family{
-				Metrics: containerResourceMetrics(p.Status.ContainerStatuses, runningStatusResources, func(r v1.ResourceRequirements) v1.ResourceList { return r.Requests }, []string{"node"}, []string{p.Spec.NodeName}),
+				Metrics: containerResourceMetrics(p.Status.ContainerStatuses, runningStatusResources, resourceRequests, []string{"node"}, []string{p.Spec.NodeName}),
 			}
 		}),
 	)
@@ -308,7 +308,7 @@ func createPodInitContainerStatusResourceLimitsFamilyGenerator() generator.Famil
 		"",
 		wrapPodFunc(func(p *v1.Pod) *metric.Family {
 			return &metric.Family{
-				Metrics: containerResourceMetrics(p.Status.InitContainerStatuses, runningStatusResources, func(r v1.ResourceRequirements) v1.ResourceList { return r.Limits }, nil, nil),
+				Metrics: containerResourceMetrics(p.Status.InitContainerStatuses, runningStatusResources, resourceLimits, nil, nil),
 			}
 		}),
 	)
@@ -323,10 +323,20 @@ func createPodInitContainerStatusResourceRequestsFamilyGenerator() generator.Fam
 		"",
 		wrapPodFunc(func(p *v1.Pod) *metric.Family {
 			return &metric.Family{
-				Metrics: containerResourceMetrics(p.Status.InitContainerStatuses, runningStatusResources, func(r v1.ResourceRequirements) v1.ResourceList { return r.Requests }, nil, nil),
+				Metrics: containerResourceMetrics(p.Status.InitContainerStatuses, runningStatusResources, resourceRequests, nil, nil),
 			}
 		}),
 	)
+}
+
+// resourceLimits selects the limits of resource requirements.
+func resourceLimits(r v1.ResourceRequirements) v1.ResourceList {
+	return r.Limits
+}
+
+// resourceRequests selects the requests of resource requirements.
+func resourceRequests(r v1.ResourceRequirements) v1.ResourceList {
+	return r.Requests
 }
 
 // specResources returns the name and resources of a container in a pod spec.
@@ -886,7 +896,7 @@ func createPodInitContainerResourceLimitsFamilyGenerator() generator.FamilyGener
 		"",
 		wrapPodFunc(func(p *v1.Pod) *metric.Family {
 			return &metric.Family{
-				Metrics: containerResourceMetrics(p.Spec.InitContainers, specResources, func(r v1.ResourceRequirements) v1.ResourceList { return r.Limits }, nil, nil),
+				Metrics: containerResourceMetrics(p.Spec.InitContainers, specResources, resourceLimits, nil, nil),
 			}
 		}),
 	)
@@ -901,7 +911,7 @@ func createPodInitContainerResourceRequestsFamilyGenerator() generator.FamilyGen
 		"",
 		wrapPodFunc(func(p *v1.Pod) *metric.Family {
 			return &metric.Family{
-				Metrics: containerResourceMetrics(p.Spec.InitContainers, specResources, func(r v1.ResourceRequirements) v1.ResourceList { return r.Requests }, nil, nil),
+				Metrics: containerResourceMetrics(p.Spec.InitContainers, specResources, resourceRequests, nil, nil),
 			}
 		}),
 	)

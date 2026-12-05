@@ -270,7 +270,7 @@ func containerResourceMetrics[C any](containers []C, containerResources func(*C)
 }
 
 func createPodContainerStatusResourceLimitsFamilyGenerator() generator.FamilyGenerator {
-	return *generator.NewFamilyGeneratorWithStability(
+	return *generator.NewOptInFamilyGenerator(
 		"kube_pod_container_status_resource_limits",
 		"The resource limits currently applied to the running container, as reported by the kubelet.",
 		metric.Gauge,
@@ -285,7 +285,7 @@ func createPodContainerStatusResourceLimitsFamilyGenerator() generator.FamilyGen
 }
 
 func createPodContainerStatusResourceRequestsFamilyGenerator() generator.FamilyGenerator {
-	return *generator.NewFamilyGeneratorWithStability(
+	return *generator.NewOptInFamilyGenerator(
 		"kube_pod_container_status_resource_requests",
 		"The resource requests currently applied to the running container, as reported by the kubelet.",
 		metric.Gauge,
@@ -300,7 +300,7 @@ func createPodContainerStatusResourceRequestsFamilyGenerator() generator.FamilyG
 }
 
 func createPodInitContainerStatusResourceLimitsFamilyGenerator() generator.FamilyGenerator {
-	return *generator.NewFamilyGeneratorWithStability(
+	return *generator.NewOptInFamilyGenerator(
 		"kube_pod_init_container_status_resource_limits",
 		"The resource limits currently applied to the running init container, such as a sidecar, as reported by the kubelet.",
 		metric.Gauge,
@@ -315,7 +315,7 @@ func createPodInitContainerStatusResourceLimitsFamilyGenerator() generator.Famil
 }
 
 func createPodInitContainerStatusResourceRequestsFamilyGenerator() generator.FamilyGenerator {
-	return *generator.NewFamilyGeneratorWithStability(
+	return *generator.NewOptInFamilyGenerator(
 		"kube_pod_init_container_status_resource_requests",
 		"The resource requests currently applied to the running init container, such as a sidecar, as reported by the kubelet.",
 		metric.Gauge,

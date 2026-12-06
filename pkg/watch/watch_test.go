@@ -26,13 +26,16 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	v1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/tools/pager"
 
 	"k8s.io/kube-state-metrics/v2/pkg/metric"
 	metricsstore "k8s.io/kube-state-metrics/v2/pkg/metrics_store"
@@ -374,5 +377,89 @@ func TestObjectLimitRelistPreservesWatchAdmittedObjects(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), `uid="uid-3"`) {
 		t.Fatalf("watch-admitted uid-3 disappeared after relist: %s", buf.String())
+	}
+}
+
+func TestObjectLimitRelistContinuationExpiryFallsBackToFullList(t *testing.T) {
+	const limit = 2
+
+	registry := prometheus.NewRegistry()
+	metrics := NewListWatchMetrics(registry)
+	var fallbackLimit int64 = -1
+	fake := &fakeListerWatcher{listFunc: func(options metav1.ListOptions) (runtime.Object, error) {
+		switch options.Continue {
+		case "":
+			if options.Limit == 0 {
+				fallbackLimit = options.Limit
+				return &v1.PodList{Items: []v1.Pod{*uidPod(0), *uidPod(1), *uidPod(2)}}, nil
+			}
+			return &v1.PodList{ListMeta: metav1.ListMeta{Continue: "page-2"}, Items: []v1.Pod{*uidPod(0), *uidPod(1)}}, nil
+		case "page-2":
+			return nil, apierrors.NewResourceExpired("continuation token expired")
+		default:
+			return nil, fmt.Errorf("unexpected continuation token %q", options.Continue)
+		}
+	}}
+	lw := NewInstrumentedListerWatcher(fake, metrics, "pods", false, limit, nil)
+	listPager := pager.New(pager.SimplePageFunc(func(options metav1.ListOptions) (runtime.Object, error) {
+		return lw.List(options)
+	}))
+	listPager.PageSize = limit
+
+	store := metricsstore.NewMetricsStore(
+		[]string{"# HELP kube_pod_test test\n# TYPE kube_pod_test gauge"},
+		func(obj any) []metric.FamilyInterface {
+			o, err := meta.Accessor(obj)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return []metric.FamilyInterface{&metric.Family{
+				Name: "kube_pod_test",
+				Type: metric.Gauge,
+				Metrics: []*metric.Metric{{
+					LabelKeys:   []string{"uid"},
+					LabelValues: []string{string(o.GetUID())},
+					Value:       1,
+				}},
+			}}
+		},
+		metricsstore.WithObjectLimit(limit, nil),
+	)
+	// uid-2 was admitted from a watch event and is absent from the first page.
+	if err := store.Add(uidPod(0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Add(uidPod(2)); err != nil {
+		t.Fatal(err)
+	}
+
+	list, _, err := listPager.ListWithAlloc(context.Background(), metav1.ListOptions{})
+	if err != nil {
+		t.Fatalf("listing after continuation expiry: %v", err)
+	}
+	if fallbackLimit != 0 {
+		t.Fatalf("full-list fallback limit: want 0, got %d", fallbackLimit)
+	}
+	items, err := meta.ExtractList(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	objects := make([]any, len(items))
+	for index, item := range items {
+		objects[index] = item
+	}
+	if err := store.Replace(objects, "2"); err != nil {
+		t.Fatal(err)
+	}
+
+	var buf strings.Builder
+	if err := metricsstore.NewMetricsWriter("pods", store).WriteAll(&buf); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), `uid="uid-2"`) {
+		t.Fatalf("watch-admitted object disappeared after expired continuation fallback: %s", buf.String())
+	}
+	if got := testutil.ToFloat64(metrics.ListObjectsCurrent.WithLabelValues("pods")); got != 3 {
+		t.Fatalf("listed objects gauge: want 3, got %v", got)
 	}
 }

@@ -17,8 +17,11 @@ limitations under the License.
 package watch
 
 import (
+	"sync"
+
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -88,6 +91,9 @@ type InstrumentedListerWatcher struct {
 	useAPIServerCache bool
 	limit             int64
 	client            any
+	listObjectsMu     sync.Mutex
+	listObjectsCount  int
+	fullListFallback  bool
 }
 
 // NewInstrumentedListerWatcher returns a new InstrumentedListerWatcher.
@@ -122,17 +128,34 @@ func (i *InstrumentedListerWatcher) List(options metav1.ListOptions) (runtime.Ob
 		options.ResourceVersion = "0"
 	}
 
+	i.listObjectsMu.Lock()
+	fullListFallback := i.fullListFallback && options.Limit == 0
+	if fullListFallback {
+		i.fullListFallback = false
+	}
+	i.listObjectsMu.Unlock()
+
 	if i.limit > 0 {
 		// Limit is a page size, not a total. client-go follows Continue tokens
 		// and passes the accumulated list to MetricsStore.Replace, which applies
 		// the total object limit while retaining objects admitted by the watch.
-		options.Limit = i.limit
+		// Preserve a zero limit only for client-go's explicit full-list fallback
+		// after a continuation token expires. An ordinary initial request may
+		// also have a zero limit and still needs the configured page size.
+		if !fullListFallback {
+			options.Limit = i.limit
+		}
 		i.metrics.ListObjectsLimit.WithLabelValues(i.resource).Set(float64(i.limit))
 	}
 
 	res, err := i.lw.List(options)
 
 	if err != nil {
+		if options.Continue != "" && apierrors.IsResourceExpired(err) {
+			i.listObjectsMu.Lock()
+			i.fullListFallback = true
+			i.listObjectsMu.Unlock()
+		}
 		i.metrics.ListRequestsTotal.WithLabelValues("error", i.resource).Inc()
 		return nil, err
 	}
@@ -148,7 +171,22 @@ func (i *InstrumentedListerWatcher) List(options metav1.ListOptions) (runtime.Ob
 		return nil, err
 	}
 
-	i.metrics.ListObjectsCurrent.WithLabelValues(i.resource).Set(float64(len(list)))
+	listMeta, err := meta.ListAccessor(res)
+	if err != nil {
+		return nil, err
+	}
+	i.listObjectsMu.Lock()
+	if options.Continue == "" {
+		// A new list, including a full-list fallback after token expiry, starts a
+		// fresh count.
+		i.listObjectsCount = 0
+	}
+	i.listObjectsCount += len(list)
+	if listMeta.GetContinue() == "" {
+		i.metrics.ListObjectsCurrent.WithLabelValues(i.resource).Set(float64(i.listObjectsCount))
+		i.listObjectsCount = 0
+	}
+	i.listObjectsMu.Unlock()
 
 	return res, nil
 

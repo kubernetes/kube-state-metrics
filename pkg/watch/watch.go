@@ -103,9 +103,9 @@ func NewInstrumentedListerWatcher(lw cache.ListerWatcher, metrics *ListWatchMetr
 }
 
 // IsWatchListSemanticsUnSupported returns true when an object limit is configured,
-// because WatchList semantics bypass the List() method where per-page limiting is
-// enforced. When no limit is set, the check is delegated to the underlying client
-// so that fake clients used in tests can correctly signal their capabilities.
+// so the initial sync does not hold rendered metrics for every object in a
+// temporary WatchList store. When no limit is set, the check is delegated to the
+// underlying client so fake clients in tests can signal their capabilities.
 func (i *InstrumentedListerWatcher) IsWatchListSemanticsUnSupported() bool {
 	if i.limit > 0 {
 		return true
@@ -114,9 +114,8 @@ func (i *InstrumentedListerWatcher) IsWatchListSemanticsUnSupported() bool {
 }
 
 // List is a wrapper func around the cache.ListerWatcher.List func. It increases the success/error
-// / counters based on the outcome of the List operation it instruments.
-// It supports setting object limits, this means if it is set it will only list and process
-// n objects of the same resource type.
+// counters based on the outcome of the List operation it instruments. Object limits are enforced
+// by MetricsStore.Replace so that objects admitted through the watch are retained across relists.
 func (i *InstrumentedListerWatcher) List(options metav1.ListOptions) (runtime.Object, error) {
 
 	if i.useAPIServerCache {
@@ -124,6 +123,9 @@ func (i *InstrumentedListerWatcher) List(options metav1.ListOptions) (runtime.Ob
 	}
 
 	if i.limit > 0 {
+		// Limit is a page size, not a total. client-go follows Continue tokens
+		// and passes the accumulated list to MetricsStore.Replace, which applies
+		// the total object limit while retaining objects admitted by the watch.
 		options.Limit = i.limit
 		i.metrics.ListObjectsLimit.WithLabelValues(i.resource).Set(float64(i.limit))
 	}
@@ -144,23 +146,6 @@ func (i *InstrumentedListerWatcher) List(options metav1.ListOptions) (runtime.Ob
 	list, err := meta.ExtractList(res)
 	if err != nil {
 		return nil, err
-	}
-
-	if int64(len(list)) > i.limit {
-		list = list[0:i.limit]
-		if err := meta.SetList(res, list); err != nil {
-			return nil, err
-		}
-	}
-
-	// options.Limit is a page size, not a total. cache.Reflector lists through
-	// pager.ListPager, which keeps requesting pages while the response carries a
-	// Continue token and concatenates them -- so truncating a page while leaving
-	// the token in place caps nothing, it just makes the pager fetch more pages.
-	// Drop the token so this response terminates the list.
-	if listMeta, err := meta.ListAccessor(res); err == nil {
-		listMeta.SetContinue("")
-		listMeta.SetRemainingItemCount(nil)
 	}
 
 	i.metrics.ListObjectsCurrent.WithLabelValues(i.resource).Set(float64(len(list)))

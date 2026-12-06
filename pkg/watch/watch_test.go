@@ -55,6 +55,7 @@ func podList(n int, continueToken string) *v1.PodList {
 
 type fakeListerWatcher struct {
 	list        runtime.Object
+	listFunc    func(metav1.ListOptions) (runtime.Object, error)
 	gotOptions  metav1.ListOptions
 	listCallCnt int
 }
@@ -62,6 +63,9 @@ type fakeListerWatcher struct {
 func (f *fakeListerWatcher) List(options metav1.ListOptions) (runtime.Object, error) {
 	f.gotOptions = options
 	f.listCallCnt++
+	if f.listFunc != nil {
+		return f.listFunc(options)
+	}
 	return f.list.DeepCopyObject(), nil
 }
 
@@ -96,23 +100,23 @@ func TestListObjectLimit(t *testing.T) {
 			WantOptLimit: 0,
 		},
 		{
-			Desc:         "a full page is truncated and the continue token dropped",
+			Desc:         "a configured limit does not truncate a list page",
 			Items:        5,
 			Continue:     "token",
 			Limit:        3,
-			WantItems:    3,
-			WantContinue: "",
+			WantItems:    5,
+			WantContinue: "token",
 			WantOptLimit: 3,
 		},
 		{
 			// The API server may return a short page and still ask to be
-			// continued. Honouring the token would blow past the limit.
-			Desc:         "a short page still terminates the list",
+			// continued. It must remain available to the client-go pager.
+			Desc:         "a short page preserves its continue token",
 			Items:        2,
 			Continue:     "token",
 			Limit:        3,
 			WantItems:    2,
-			WantContinue: "",
+			WantContinue: "token",
 			WantOptLimit: 3,
 		},
 		{
@@ -160,9 +164,13 @@ func TestListObjectLimit(t *testing.T) {
 }
 
 // The reflector pages by re-calling List with the previous response's continue
-// token. Clearing the token is what actually bounds the total.
-func TestListObjectLimitStopsPaging(t *testing.T) {
-	fake := &fakeListerWatcher{list: podList(500, "token")}
+// token. Object limits are applied by MetricsStore.Replace after all pages have
+// been collected, so this wrapper must preserve the token.
+func TestListObjectLimitPreservesPaging(t *testing.T) {
+	list := podList(100, "token")
+	remaining := int64(400)
+	list.RemainingItemCount = &remaining
+	fake := &fakeListerWatcher{list: list}
 	lw := newTestListerWatcher(fake, 100)
 
 	res, err := lw.List(metav1.ListOptions{Limit: 500})
@@ -174,11 +182,14 @@ func TestListObjectLimitStopsPaging(t *testing.T) {
 	if err != nil {
 		t.Fatalf("accessing the list metadata: %v", err)
 	}
-	if listMeta.GetContinue() != "" {
-		t.Fatal("continue token survived: the pager would fetch another page and the limit would not hold")
+	if listMeta.GetContinue() != "token" {
+		t.Fatalf("continue token: want %q, got %q", "token", listMeta.GetContinue())
 	}
-	if listMeta.GetRemainingItemCount() != nil {
-		t.Error("remainingItemCount survived a truncated list")
+	if got := listMeta.GetRemainingItemCount(); got == nil || *got != remaining {
+		t.Errorf("remaining item count: want %d, got %v", remaining, got)
+	}
+	if fake.gotOptions.Limit != 100 {
+		t.Errorf("page limit: want 100, got %d", fake.gotOptions.Limit)
 	}
 }
 
@@ -268,5 +279,100 @@ func TestObjectLimitAppliesToWatch(t *testing.T) {
 	}
 	if got := strings.Count(buf.String(), "kube_pod_test{"); got != limit {
 		t.Fatalf("store holds %d objects, want %d", got, limit)
+	}
+}
+
+// A relist may return objects outside the page that was used for the initial
+// list. Objects admitted from the watch must survive such a relist even when
+// the list contains other objects that sort before them.
+func TestObjectLimitRelistPreservesWatchAdmittedObjects(t *testing.T) {
+	const limit = 2
+
+	store := metricsstore.NewMetricsStore(
+		[]string{"# HELP kube_pod_test test\n# TYPE kube_pod_test gauge"},
+		func(obj any) []metric.FamilyInterface {
+			o, err := meta.Accessor(obj)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return []metric.FamilyInterface{&metric.Family{
+				Name: "kube_pod_test",
+				Type: metric.Gauge,
+				Metrics: []*metric.Metric{{
+					LabelKeys:   []string{"uid"},
+					LabelValues: []string{string(o.GetUID())},
+					Value:       1,
+				}},
+			}}
+		},
+		metricsstore.WithObjectLimit(limit, nil),
+	)
+
+	// The first list stores uid-0 and uid-1. A later delete frees one slot, so
+	// the watch can admit uid-3 even though it sorts after other API objects.
+	if err := store.Replace([]any{uidPod(0), uidPod(1)}, "1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Delete(uidPod(0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Add(uidPod(3)); err != nil {
+		t.Fatal(err)
+	}
+
+	// The full relist contains uid-1, uid-2, and uid-3. Truncating this page
+	// before MetricsStore.Replace sees it drops the watch-admitted uid-3.
+	fake := &fakeListerWatcher{listFunc: func(options metav1.ListOptions) (runtime.Object, error) {
+		if options.Limit != limit {
+			t.Fatalf("page limit: want %d, got %d", limit, options.Limit)
+		}
+		if options.Continue == "" {
+			return &v1.PodList{
+				ListMeta: metav1.ListMeta{ResourceVersion: "2", Continue: "next"},
+				Items:    []v1.Pod{*uidPod(1), *uidPod(2)},
+			}, nil
+		}
+		if options.Continue == "next" {
+			return &v1.PodList{
+				ListMeta: metav1.ListMeta{ResourceVersion: "2"},
+				Items:    []v1.Pod{*uidPod(3)},
+			}, nil
+		}
+		return nil, fmt.Errorf("unexpected continuation token %q", options.Continue)
+	}}
+	lw := newTestListerWatcher(fake, limit)
+	options := metav1.ListOptions{}
+	var replaceItems []any
+	for {
+		res, err := lw.List(options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		items, err := meta.ExtractList(res)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range items {
+			replaceItems = append(replaceItems, item)
+		}
+		listMeta, err := meta.ListAccessor(res)
+		if err != nil {
+			t.Fatal(err)
+		}
+		options.Continue = listMeta.GetContinue()
+		if options.Continue == "" {
+			break
+		}
+	}
+	if err := store.Replace(replaceItems, "2"); err != nil {
+		t.Fatal(err)
+	}
+
+	var buf strings.Builder
+	if err := metricsstore.NewMetricsWriter("pods", store).WriteAll(&buf); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), `uid="uid-3"`) {
+		t.Fatalf("watch-admitted uid-3 disappeared after relist: %s", buf.String())
 	}
 }

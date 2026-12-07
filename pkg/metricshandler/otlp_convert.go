@@ -77,10 +77,12 @@ type otlpExport struct {
 // rejecting does not hold back the ones after it; ctx does, which bounds how
 // long an export against an unreachable collector takes.
 func (m *MetricsHandler) exportOTLP(ctx context.Context, e otlpExport, now time.Time) error {
-	m.mtx.RLock()
-	writers := m.metricsWriters
-	m.mtx.RUnlock()
+	return m.exportOTLPWriters(ctx, e, m.writersSnapshot(), now)
+}
 
+// exportOTLPWriters is exportOTLP for a snapshot of the writers the caller
+// already took, so that it exports the writers it checked.
+func (m *MetricsHandler) exportOTLPWriters(ctx context.Context, e otlpExport, writers metricsstore.MetricsWriterList, now time.Time) error {
 	b := newOTLPBatcher(ctx, e, now)
 	// The self telemetry goes first and on its own, so that it arrives even
 	// when later requests fail: it is what tells a push-only deployment that

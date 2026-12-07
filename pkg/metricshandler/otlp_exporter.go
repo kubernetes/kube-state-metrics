@@ -31,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/klog/v2"
 
+	metricsstore "k8s.io/kube-state-metrics/v2/pkg/metrics_store"
 	"k8s.io/kube-state-metrics/v2/pkg/options"
 )
 
@@ -170,10 +171,13 @@ func (m *MetricsHandler) RunOTLPExport(ctx context.Context, reg *prometheus.Regi
 // it would send a partial cluster. After it, a store that never syncs does not
 // hold the final export back: the earlier exports already went without it.
 func (m *MetricsHandler) stopOTLPExport(e otlpExport, exported bool) {
-	if exported || m.storesSynced() {
+	// Check and export the same writers: a re-shard in between would
+	// otherwise send writers that have not synced.
+	writers := m.writersSnapshot()
+	if exported || writersSynced(writers) {
 		ctx, cancel := context.WithTimeout(context.Background(), otlpShutdownTimeout)
 		defer cancel()
-		if err := m.exportOTLP(ctx, e, time.Now()); err != nil {
+		if err := m.exportOTLPWriters(ctx, e, writers, time.Now()); err != nil {
 			klog.ErrorS(err, "Failed the final export of metrics to OTLP")
 		}
 	}
@@ -189,12 +193,25 @@ func (m *MetricsHandler) stopOTLPExport(e otlpExport, exported bool) {
 
 // storesSynced reports whether every store has completed its initial list.
 func (m *MetricsHandler) storesSynced() bool {
+	return writersSynced(m.writersSnapshot())
+}
+
+// writersSnapshot returns the current writers. They are replaced wholesale
+// rather than changed, so the snapshot stays consistent after the lock is
+// released.
+func (m *MetricsHandler) writersSnapshot() metricsstore.MetricsWriterList {
 	m.mtx.RLock()
 	defer m.mtx.RUnlock()
-	if len(m.metricsWriters) == 0 {
+	return m.metricsWriters
+}
+
+// writersSynced reports whether there are writers and every one of them has
+// completed its initial list.
+func writersSynced(writers metricsstore.MetricsWriterList) bool {
+	if len(writers) == 0 {
 		return false
 	}
-	for _, w := range m.metricsWriters {
+	for _, w := range writers {
 		if !w.Synced() {
 			return false
 		}

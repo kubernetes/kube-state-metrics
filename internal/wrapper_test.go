@@ -43,6 +43,7 @@ func TestLoadConfigFile(t *testing.T) {
 	base.Config = configPath
 	base.CustomResourceConfigFile = "/etc/ksm/from-flag.yaml"
 	base.Kubeconfig = "/etc/ksm/kubeconfig-from-flag"
+	base.Resources = options.ResourceSet{"configmaps": {}}
 
 	t.Run("missing file is left to the run", func(t *testing.T) {
 		configFile, got, err := loadConfigFile(base)
@@ -85,6 +86,14 @@ func TestLoadConfigFile(t *testing.T) {
 		// Decodes, but the run would serve nothing with it.
 		{name: "invalid value", config: "total_shards: 0\n", wantErr: true},
 		{name: "shard out of range", config: "shard: 2\ntotal_shards: 2\n", wantErr: true},
+		// The file's resources replace configmaps from the command line, so
+		// they are what is validated for sharding by node.
+		{
+			name:           "resources replace the flags before validation",
+			config:         "node: node-1\nresources: {pods: {}}\n",
+			wantCRC:        "/etc/ksm/from-flag.yaml",
+			wantKubeconfig: "/etc/ksm/kubeconfig-from-flag",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

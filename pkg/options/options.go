@@ -109,6 +109,11 @@ func UnmarshalConfigFile(configFile []byte, o *Options) error {
 	// Decoded onto a copy, as decoding goes on past a value of the wrong type
 	// and would leave o with part of a rejected file.
 	next := o.Clone()
+	// A set the file gives replaces the one from the command line, as it does
+	// for the run, instead of being added to it: decoding into a map that
+	// already has keys keeps them. Sets the file leaves out or empty keep their
+	// command line value, see keepCommandLineSets.
+	next.Resources, next.MetricAllowlist, next.MetricDenylist, next.MetricOptInList = nil, nil, nil, nil
 	dec := yaml.NewDecoder(bytes.NewReader(configFile))
 	dec.KnownFields(true)
 	if err := dec.Decode(next); err != nil {
@@ -121,6 +126,7 @@ func UnmarshalConfigFile(configFile []byte, o *Options) error {
 		var extra yaml.Node
 		if err := dec.Decode(&extra); err != nil {
 			if errors.Is(err, io.EOF) {
+				keepCommandLineSets(next, o)
 				*o = *next
 				return nil
 			}
@@ -129,6 +135,23 @@ func UnmarshalConfigFile(configFile []byte, o *Options) error {
 		if !isEmptyDocument(&extra) {
 			return errors.New("the options config file must contain a single YAML document")
 		}
+	}
+}
+
+// keepCommandLineSets gives next the sets of cmdline that the options config
+// file leaves out or empty, as the run keeps those from the command line.
+func keepCommandLineSets(next, cmdline *Options) {
+	if len(next.Resources) == 0 {
+		next.Resources = maps.Clone(cmdline.Resources)
+	}
+	if len(next.MetricAllowlist) == 0 {
+		next.MetricAllowlist = maps.Clone(cmdline.MetricAllowlist)
+	}
+	if len(next.MetricDenylist) == 0 {
+		next.MetricDenylist = maps.Clone(cmdline.MetricDenylist)
+	}
+	if len(next.MetricOptInList) == 0 {
+		next.MetricOptInList = maps.Clone(cmdline.MetricOptInList)
 	}
 }
 

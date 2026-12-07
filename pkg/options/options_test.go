@@ -18,6 +18,7 @@ package options
 
 import (
 	"io"
+	"maps"
 	"math"
 	"os"
 	"reflect"
@@ -151,6 +152,24 @@ func TestUnmarshalConfigFile(t *testing.T) {
 	}
 	if opts.CustomResourceConfigFile != "/etc/ksm/crs.yaml" || opts.Port != 9090 {
 		t.Fatalf("expected the config values to be applied, got crs=%q port=%d", opts.CustomResourceConfigFile, opts.Port)
+	}
+
+	// A set in the file replaces the command line one; sets it leaves out
+	// keep theirs.
+	opts = NewOptions()
+	opts.Resources = ResourceSet{"configmaps": {}}
+	opts.MetricDenylist = MetricSet{"kube_pod_info": {}}
+	if err := UnmarshalConfigFile([]byte("resources: {pods: {}}\nmetric_allowlist: {kube_pod_labels: {}}\n"), opts); err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(opts.Resources, ResourceSet{"pods": {}}) {
+		t.Errorf("expected the file's resources to replace the command line ones, got %v", opts.Resources)
+	}
+	if !maps.Equal(opts.MetricAllowlist, MetricSet{"kube_pod_labels": {}}) {
+		t.Errorf("expected the file's metric allowlist, got %v", opts.MetricAllowlist)
+	}
+	if !maps.Equal(opts.MetricDenylist, MetricSet{"kube_pod_info": {}}) {
+		t.Errorf("expected the command line metric denylist to be kept, got %v", opts.MetricDenylist)
 	}
 
 	// A rejected file leaves the options as they were, although the decoder

@@ -34,7 +34,8 @@ env:
 # setup-go's own caching is off in every job below: its single key makes all
 # jobs race for one entry. The Go module and per-job build caches are handled
 # by .github/actions/go-cache-restore and go-cache-save instead; see the note
-# in go-cache-restore. ci-validate-go-modules alone saves the module cache.
+# in go-cache-restore. ci-validate-go-modules alone saves the module cache, from
+# pushes to main.
 jobs:
   ci-go-lint:
     name: ci-go-lint
@@ -115,8 +116,9 @@ jobs:
         cache: false # see the caching note above `jobs`
       id: go
 
-    - name: Cache Go modules
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+    - name: Restore Go modules
+      id: gomod
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/go/pkg/mod
         key: gomod-${{ runner.os }}-${{ hashFiles('go.sum', '.go-version') }}
@@ -125,6 +127,16 @@ jobs:
     - name: Validate go modules
       run: |
         make validate-modules
+
+    # Like the build cache, saved from pushes to main only: every PR that
+    # changes go.sum, such as a dependency update, would otherwise save an
+    # entry of its own and use up the cache quota.
+    - name: Save Go modules
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.gomod.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/go/pkg/mod
+        key: ${{ steps.gomod.outputs.cache-primary-key }}
 
   ci-validate-docs:
     name: ci-validate-docs

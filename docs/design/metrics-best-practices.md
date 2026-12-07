@@ -70,8 +70,6 @@ Label names are lowercase and separate words with an underscore, like `host_ip` 
 * When several labels describe the same thing, they share a prefix and its name is `<prefix>_name`: `owner_kind`, `owner_name` and `owner_is_controller`, or `port_name`, `port_number` and `port_protocol`. A reference whose kind is not fixed takes this form, with a `<prefix>_kind` label next to it.
 * Other terms from the Kubernetes API are split into words: `resource_api_group`, `scaletargetref_api_version`. Kinds are the exception, they stay one word.
 
-Some older labels do not follow this and are kept for stability, for example `job_name`, and `priority_class` and `service_account` on `kube_pod_info`.
-
 ### Timestamps
 
 Timestamps like creation time or modification time should be exposed as a value. The metric should end with `_timestamp_seconds`. The date value is represented in [UNIX epoch seconds](https://en.wikipedia.org/wiki/Unix_time).

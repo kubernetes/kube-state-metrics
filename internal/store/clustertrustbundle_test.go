@@ -85,17 +85,19 @@ func TestClusterTrustBundleStore(t *testing.T) {
 		"kube_clustertrustbundle_labels",
 	}
 
-	// The later certificate comes first and the earlier one last, so that
-	// neither the minimum nor the maximum is simply the first parsed block.
-	laterCert := newTestCACertPEM(t, 1, time.Unix(1900000000, 0))
-	earlierCert := newTestCACertPEM(t, 2, time.Unix(1800000000, 0))
+	// The latest and the earliest certificates sit between two others, so
+	// that neither is simply the first or the last parsed block.
+	firstCert := newTestCACertPEM(t, 1, time.Unix(1850000000, 0))
+	latestCert := newTestCACertPEM(t, 2, time.Unix(1900000000, 0))
+	earliestCert := newTestCACertPEM(t, 3, time.Unix(1800000000, 0))
+	lastCert := newTestCACertPEM(t, 4, time.Unix(1870000000, 0))
 	garbageCert := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("not a certificate")}))
 	otherBlock := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: []byte("ignored")}))
-	bundle := strings.Join([]string{laterCert, garbageCert, earlierCert, otherBlock}, "")
+	bundle := strings.Join([]string{firstCert, garbageCert, latestCert, earliestCert, otherBlock, lastCert}, "")
 
 	cases := []generateMetricsTestCase{
 		{
-			// Full object: two parsable certificates, one unparsable
+			// Full object: four parsable certificates, one unparsable
 			// CERTIFICATE block and one non-certificate block.
 			Obj: &certv1.ClusterTrustBundle{
 				ObjectMeta: metav1.ObjectMeta{
@@ -116,7 +118,7 @@ func TestClusterTrustBundleStore(t *testing.T) {
 			Want: metadata + `
 				kube_clustertrustbundle_created{clustertrustbundle="example.com:signer:abc"} 1.5e+09
 				kube_clustertrustbundle_info{clustertrustbundle="example.com:signer:abc",signer_name="example.com/signer"} 1
-				kube_clustertrustbundle_certificates{clustertrustbundle="example.com:signer:abc"} 2
+				kube_clustertrustbundle_certificates{clustertrustbundle="example.com:signer:abc"} 4
 				kube_clustertrustbundle_earliest_expiry_timestamp_seconds{clustertrustbundle="example.com:signer:abc"} 1.8e+09
 				kube_clustertrustbundle_latest_expiry_timestamp_seconds{clustertrustbundle="example.com:signer:abc"} 1.9e+09
 			`,

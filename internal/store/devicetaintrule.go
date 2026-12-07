@@ -205,9 +205,7 @@ func wrapDeviceTaintRuleFunc(f func(*resourcev1.DeviceTaintRule) *metric.Family)
 
 		metricFamily := f(r)
 
-		for _, m := range metricFamily.Metrics {
-			m.LabelKeys, m.LabelValues = mergeKeyValues(descDeviceTaintRuleLabelsDefaultLabels, []string{r.Name}, m.LabelKeys, m.LabelValues)
-		}
+		metricFamily.SetDefaultLabels(descDeviceTaintRuleLabelsDefaultLabels, r.Name)
 
 		return metricFamily
 	}

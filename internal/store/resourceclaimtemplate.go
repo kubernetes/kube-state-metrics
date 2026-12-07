@@ -114,9 +114,7 @@ func wrapResourceClaimTemplateFunc(f func(*resourcev1.ResourceClaimTemplate) *me
 
 		metricFamily := f(rct)
 
-		for _, m := range metricFamily.Metrics {
-			m.LabelKeys, m.LabelValues = mergeKeyValues(descResourceClaimTemplateLabelsDefaultLabels, []string{rct.Name, rct.Namespace}, m.LabelKeys, m.LabelValues)
-		}
+		metricFamily.SetDefaultLabels(descResourceClaimTemplateLabelsDefaultLabels, rct.Name, rct.Namespace)
 
 		return metricFamily
 	}

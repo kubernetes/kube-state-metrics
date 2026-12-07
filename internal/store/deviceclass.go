@@ -133,9 +133,7 @@ func wrapDeviceClassFunc(f func(*resourcev1.DeviceClass) *metric.Family) func(an
 
 		metricFamily := f(dc)
 
-		for _, m := range metricFamily.Metrics {
-			m.LabelKeys, m.LabelValues = mergeKeyValues(descDeviceClassLabelsDefaultLabels, []string{dc.Name}, m.LabelKeys, m.LabelValues)
-		}
+		metricFamily.SetDefaultLabels(descDeviceClassLabelsDefaultLabels, dc.Name)
 
 		return metricFamily
 	}

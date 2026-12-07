@@ -176,9 +176,7 @@ func wrapResourceClaimFunc(f func(*resourcev1.ResourceClaim) *metric.Family) fun
 
 		metricFamily := f(rc)
 
-		for _, m := range metricFamily.Metrics {
-			m.LabelKeys, m.LabelValues = mergeKeyValues(descResourceClaimLabelsDefaultLabels, []string{rc.Name, rc.Namespace}, m.LabelKeys, m.LabelValues)
-		}
+		metricFamily.SetDefaultLabels(descResourceClaimLabelsDefaultLabels, rc.Name, rc.Namespace)
 
 		return metricFamily
 	}

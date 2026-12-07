@@ -187,9 +187,7 @@ func wrapResourceSliceFunc(f func(*resourcev1.ResourceSlice) *metric.Family) fun
 
 		metricFamily := f(rs)
 
-		for _, m := range metricFamily.Metrics {
-			m.LabelKeys, m.LabelValues = mergeKeyValues(descResourceSliceLabelsDefaultLabels, []string{rs.Name}, m.LabelKeys, m.LabelValues)
-		}
+		metricFamily.SetDefaultLabels(descResourceSliceLabelsDefaultLabels, rs.Name)
 
 		return metricFamily
 	}

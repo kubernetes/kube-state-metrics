@@ -38,8 +38,6 @@ func TestPodCertificateRequestStore(t *testing.T) {
 		# TYPE kube_podcertificaterequest_status_not_before_timestamp_seconds gauge
 		# HELP kube_podcertificaterequest_status_not_after_timestamp_seconds Unix timestamp at which the issued certificate expires.
 		# TYPE kube_podcertificaterequest_status_not_after_timestamp_seconds gauge
-		# HELP kube_podcertificaterequest_status_begin_refresh_at_timestamp_seconds Unix timestamp at which the kubelet should begin trying to refresh the certificate.
-		# TYPE kube_podcertificaterequest_status_begin_refresh_at_timestamp_seconds gauge
 		# HELP kube_podcertificaterequest_spec_max_expiration_seconds Maximum lifetime in seconds permitted for the requested certificate.
 		# TYPE kube_podcertificaterequest_spec_max_expiration_seconds gauge
 		# HELP kube_podcertificaterequest_annotations Kubernetes annotations converted to Prometheus labels.
@@ -53,7 +51,6 @@ func TestPodCertificateRequestStore(t *testing.T) {
 		"kube_podcertificaterequest_status_condition",
 		"kube_podcertificaterequest_status_not_before_timestamp_seconds",
 		"kube_podcertificaterequest_status_not_after_timestamp_seconds",
-		"kube_podcertificaterequest_status_begin_refresh_at_timestamp_seconds",
 		"kube_podcertificaterequest_spec_max_expiration_seconds",
 		"kube_podcertificaterequest_annotations",
 		"kube_podcertificaterequest_labels",
@@ -99,12 +96,11 @@ func TestPodCertificateRequestStore(t *testing.T) {
 			Want: metadata + `
 				kube_podcertificaterequest_created{namespace="default",podcertificaterequest="pcr-issued"} 1.5e+09
 				kube_podcertificaterequest_info{namespace="default",podcertificaterequest="pcr-issued",signer_name="example.com/signer",pod="web-0",node="node-1",service_account="web-sa"} 1
-				kube_podcertificaterequest_status_condition{namespace="default",podcertificaterequest="pcr-issued",condition="Issued",status="true"} 1
-				kube_podcertificaterequest_status_condition{namespace="default",podcertificaterequest="pcr-issued",condition="Issued",status="false"} 0
-				kube_podcertificaterequest_status_condition{namespace="default",podcertificaterequest="pcr-issued",condition="Issued",status="unknown"} 0
+				kube_podcertificaterequest_status_condition{namespace="default",podcertificaterequest="pcr-issued",reason="Issued",condition="Issued",status="true"} 1
+				kube_podcertificaterequest_status_condition{namespace="default",podcertificaterequest="pcr-issued",reason="Issued",condition="Issued",status="false"} 0
+				kube_podcertificaterequest_status_condition{namespace="default",podcertificaterequest="pcr-issued",reason="Issued",condition="Issued",status="unknown"} 0
 				kube_podcertificaterequest_status_not_before_timestamp_seconds{namespace="default",podcertificaterequest="pcr-issued"} 1.5000001e+09
 				kube_podcertificaterequest_status_not_after_timestamp_seconds{namespace="default",podcertificaterequest="pcr-issued"} 1.5000865e+09
-				kube_podcertificaterequest_status_begin_refresh_at_timestamp_seconds{namespace="default",podcertificaterequest="pcr-issued"} 1.50005e+09
 				kube_podcertificaterequest_spec_max_expiration_seconds{namespace="default",podcertificaterequest="pcr-issued"} 86400
 			`,
 			MetricNames: allMetricNames,
@@ -134,9 +130,9 @@ func TestPodCertificateRequestStore(t *testing.T) {
 			},
 			Want: metadata + `
 				kube_podcertificaterequest_info{namespace="ns1",podcertificaterequest="pcr-denied",signer_name="example.com/signer",pod="web-1",node="node-2",service_account="web-sa"} 1
-				kube_podcertificaterequest_status_condition{namespace="ns1",podcertificaterequest="pcr-denied",condition="Denied",status="true"} 1
-				kube_podcertificaterequest_status_condition{namespace="ns1",podcertificaterequest="pcr-denied",condition="Denied",status="false"} 0
-				kube_podcertificaterequest_status_condition{namespace="ns1",podcertificaterequest="pcr-denied",condition="Denied",status="unknown"} 0
+				kube_podcertificaterequest_status_condition{namespace="ns1",podcertificaterequest="pcr-denied",reason="UnsupportedKeyType",condition="Denied",status="true"} 1
+				kube_podcertificaterequest_status_condition{namespace="ns1",podcertificaterequest="pcr-denied",reason="UnsupportedKeyType",condition="Denied",status="false"} 0
+				kube_podcertificaterequest_status_condition{namespace="ns1",podcertificaterequest="pcr-denied",reason="UnsupportedKeyType",condition="Denied",status="unknown"} 0
 			`,
 			MetricNames: allMetricNames,
 		},

@@ -89,8 +89,12 @@ func podCertificateRequestMetricFamilies(allowAnnotationsList, allowLabelsList [
 				ms := make([]*metric.Metric, 0, len(r.Status.Conditions)*len(conditionStatuses))
 				for _, c := range r.Status.Conditions {
 					for _, m := range addConditionMetrics(v1.ConditionStatus(c.Status)) {
-						m.LabelKeys = []string{"condition", "status"}
-						m.LabelValues = append([]string{c.Type}, m.LabelValues...)
+						// The API server only accepts a reason that is a
+						// CamelCase code, and each condition has one, so
+						// the label adds no series. The free text is in
+						// the message, which is left out.
+						m.LabelKeys = []string{"reason", "condition", "status"}
+						m.LabelValues = append([]string{c.Reason, c.Type}, m.LabelValues...)
 						ms = append(ms, m)
 					}
 				}
@@ -117,16 +121,6 @@ func podCertificateRequestMetricFamilies(allowAnnotationsList, allowLabelsList [
 			"",
 			wrapPodCertificateRequestFunc(func(r *certv1.PodCertificateRequest) *metric.Family {
 				return timestampFamily(r.Status.NotAfter)
-			}),
-		),
-		*generator.NewFamilyGeneratorWithStability(
-			"kube_podcertificaterequest_status_begin_refresh_at_timestamp_seconds",
-			"Unix timestamp at which the kubelet should begin trying to refresh the certificate.",
-			metric.Gauge,
-			basemetrics.ALPHA,
-			"",
-			wrapPodCertificateRequestFunc(func(r *certv1.PodCertificateRequest) *metric.Family {
-				return timestampFamily(r.Status.BeginRefreshAt)
 			}),
 		),
 		*generator.NewFamilyGeneratorWithStability(

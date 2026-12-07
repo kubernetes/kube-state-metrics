@@ -85,27 +85,15 @@ func clusterTrustBundleMetricFamilies(allowAnnotationsList, allowLabelsList []st
 		),
 		*generator.NewFamilyGeneratorWithStability(
 			"kube_clustertrustbundle_certificates",
-			"Number of CERTIFICATE PEM blocks in the clustertrustbundle.",
+			"Number of certificates in the clustertrustbundle.",
 			metric.Gauge,
 			basemetrics.ALPHA,
 			"",
 			wrapClusterTrustBundleFunc(func(b *certv1.ClusterTrustBundle) *metric.Family {
-				count := 0
-				rest := []byte(b.Spec.TrustBundle)
-				for {
-					var block *pem.Block
-					block, rest = pem.Decode(rest)
-					if block == nil {
-						break
-					}
-					if block.Type == pemTypeCertificate {
-						count++
-					}
-				}
 				return &metric.Family{
 					Metrics: []*metric.Metric{
 						{
-							Value: float64(count),
+							Value: float64(len(bundleCertificates(b.Spec.TrustBundle))),
 						},
 					},
 				}
@@ -113,22 +101,24 @@ func clusterTrustBundleMetricFamilies(allowAnnotationsList, allowLabelsList []st
 		),
 		*generator.NewFamilyGeneratorWithStability(
 			"kube_clustertrustbundle_earliest_expiry_timestamp_seconds",
-			"Unix timestamp of the earliest NotAfter across the parsable certificates in the clustertrustbundle.",
+			"Unix timestamp of the earliest NotAfter of the certificates in the clustertrustbundle.",
 			metric.Gauge,
 			basemetrics.ALPHA,
 			"",
 			wrapClusterTrustBundleFunc(func(b *certv1.ClusterTrustBundle) *metric.Family {
-				earliest, ok := earliestCertificateExpiry(b.Spec.TrustBundle)
-				if !ok {
-					return &metric.Family{}
-				}
-				return &metric.Family{
-					Metrics: []*metric.Metric{
-						{
-							Value: float64(earliest.Unix()),
-						},
-					},
-				}
+				earliest, _, ok := certificateExpiryRange(bundleCertificates(b.Spec.TrustBundle))
+				return expiryFamily(earliest, ok)
+			}),
+		),
+		*generator.NewFamilyGeneratorWithStability(
+			"kube_clustertrustbundle_latest_expiry_timestamp_seconds",
+			"Unix timestamp of the latest NotAfter of the certificates in the clustertrustbundle.",
+			metric.Gauge,
+			basemetrics.ALPHA,
+			"",
+			wrapClusterTrustBundleFunc(func(b *certv1.ClusterTrustBundle) *metric.Family {
+				_, latest, ok := certificateExpiryRange(bundleCertificates(b.Spec.TrustBundle))
+				return expiryFamily(latest, ok)
 			}),
 		),
 		*generator.NewFamilyGeneratorWithStability(
@@ -178,17 +168,17 @@ func clusterTrustBundleMetricFamilies(allowAnnotationsList, allowLabelsList []st
 	}
 }
 
-// earliestCertificateExpiry returns the minimum NotAfter across all
-// CERTIFICATE PEM blocks in bundle that parse as X.509 certificates. Blocks
-// that are not certificates or fail to parse are skipped. ok is false when no
-// certificate could be parsed.
-func earliestCertificateExpiry(bundle string) (earliest time.Time, ok bool) {
+// bundleCertificates returns the CERTIFICATE PEM blocks in bundle that parse
+// as X.509 certificates. The API server only accepts bundles in which every
+// block is such a certificate, so others are skipped rather than counted.
+func bundleCertificates(bundle string) []*x509.Certificate {
+	var certs []*x509.Certificate
 	rest := []byte(bundle)
 	for {
 		var block *pem.Block
 		block, rest = pem.Decode(rest)
 		if block == nil {
-			return earliest, ok
+			return certs
 		}
 		if block.Type != pemTypeCertificate {
 			continue
@@ -197,10 +187,37 @@ func earliestCertificateExpiry(bundle string) (earliest time.Time, ok bool) {
 		if err != nil {
 			continue
 		}
+		certs = append(certs, cert)
+	}
+}
+
+// certificateExpiryRange returns the earliest and the latest NotAfter of
+// certs. ok is false when certs is empty.
+func certificateExpiryRange(certs []*x509.Certificate) (earliest, latest time.Time, ok bool) {
+	for _, cert := range certs {
 		if !ok || cert.NotAfter.Before(earliest) {
 			earliest = cert.NotAfter
-			ok = true
 		}
+		if !ok || cert.NotAfter.After(latest) {
+			latest = cert.NotAfter
+		}
+		ok = true
+	}
+	return earliest, latest, ok
+}
+
+// expiryFamily returns a family with t as a Unix timestamp, or an empty
+// family when the bundle has no certificate.
+func expiryFamily(t time.Time, ok bool) *metric.Family {
+	if !ok {
+		return &metric.Family{}
+	}
+	return &metric.Family{
+		Metrics: []*metric.Metric{
+			{
+				Value: float64(t.Unix()),
+			},
+		},
 	}
 }
 

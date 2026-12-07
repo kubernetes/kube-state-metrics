@@ -64,10 +64,12 @@ func TestClusterTrustBundleStore(t *testing.T) {
 		# TYPE kube_clustertrustbundle_created gauge
 		# HELP kube_clustertrustbundle_info Information about clustertrustbundle.
 		# TYPE kube_clustertrustbundle_info gauge
-		# HELP kube_clustertrustbundle_certificates Number of CERTIFICATE PEM blocks in the clustertrustbundle.
+		# HELP kube_clustertrustbundle_certificates Number of certificates in the clustertrustbundle.
 		# TYPE kube_clustertrustbundle_certificates gauge
-		# HELP kube_clustertrustbundle_earliest_expiry_timestamp_seconds Unix timestamp of the earliest NotAfter across the parsable certificates in the clustertrustbundle.
+		# HELP kube_clustertrustbundle_earliest_expiry_timestamp_seconds Unix timestamp of the earliest NotAfter of the certificates in the clustertrustbundle.
 		# TYPE kube_clustertrustbundle_earliest_expiry_timestamp_seconds gauge
+		# HELP kube_clustertrustbundle_latest_expiry_timestamp_seconds Unix timestamp of the latest NotAfter of the certificates in the clustertrustbundle.
+		# TYPE kube_clustertrustbundle_latest_expiry_timestamp_seconds gauge
 		# HELP kube_clustertrustbundle_annotations Kubernetes annotations converted to Prometheus labels.
 		# TYPE kube_clustertrustbundle_annotations gauge
 		# HELP kube_clustertrustbundle_labels Kubernetes labels converted to Prometheus labels.
@@ -78,12 +80,13 @@ func TestClusterTrustBundleStore(t *testing.T) {
 		"kube_clustertrustbundle_info",
 		"kube_clustertrustbundle_certificates",
 		"kube_clustertrustbundle_earliest_expiry_timestamp_seconds",
+		"kube_clustertrustbundle_latest_expiry_timestamp_seconds",
 		"kube_clustertrustbundle_annotations",
 		"kube_clustertrustbundle_labels",
 	}
 
-	// The later certificate comes first so that the minimum is not simply
-	// the first parsed block.
+	// The later certificate comes first and the earlier one last, so that
+	// neither the minimum nor the maximum is simply the first parsed block.
 	laterCert := newTestCACertPEM(t, 1, time.Unix(1900000000, 0))
 	earlierCert := newTestCACertPEM(t, 2, time.Unix(1800000000, 0))
 	garbageCert := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("not a certificate")}))
@@ -113,8 +116,9 @@ func TestClusterTrustBundleStore(t *testing.T) {
 			Want: metadata + `
 				kube_clustertrustbundle_created{clustertrustbundle="example.com:signer:abc"} 1.5e+09
 				kube_clustertrustbundle_info{clustertrustbundle="example.com:signer:abc",signer_name="example.com/signer"} 1
-				kube_clustertrustbundle_certificates{clustertrustbundle="example.com:signer:abc"} 3
+				kube_clustertrustbundle_certificates{clustertrustbundle="example.com:signer:abc"} 2
 				kube_clustertrustbundle_earliest_expiry_timestamp_seconds{clustertrustbundle="example.com:signer:abc"} 1.8e+09
+				kube_clustertrustbundle_latest_expiry_timestamp_seconds{clustertrustbundle="example.com:signer:abc"} 1.9e+09
 			`,
 			MetricNames: allMetricNames,
 		},
@@ -132,7 +136,8 @@ func TestClusterTrustBundleStore(t *testing.T) {
 			MetricNames: allMetricNames,
 		},
 		{
-			// Only unparsable certificates: the expiry metric is omitted.
+			// Only unparsable certificates, which the API server rejects:
+			// nothing is counted and the expiry metrics are omitted.
 			Obj: &certv1.ClusterTrustBundle{
 				ObjectMeta: metav1.ObjectMeta{
 					Name: "garbage",
@@ -143,7 +148,7 @@ func TestClusterTrustBundleStore(t *testing.T) {
 			},
 			Want: metadata + `
 				kube_clustertrustbundle_info{clustertrustbundle="garbage",signer_name=""} 1
-				kube_clustertrustbundle_certificates{clustertrustbundle="garbage"} 1
+				kube_clustertrustbundle_certificates{clustertrustbundle="garbage"} 0
 			`,
 			MetricNames: allMetricNames,
 		},

@@ -149,13 +149,13 @@ func createEndpointsSliceEndpoints() generator.FamilyGenerator {
 		basemetrics.ALPHA,
 		"",
 		wrapEndpointSliceFunc(func(e *discoveryv1.EndpointSlice) *metric.Family {
-			labelKeys := []string{"ready", "serving", "hostname", "terminating", "targetref_kind", "targetref_name", "targetref_namespace", "endpoint_nodename", "endpoint_zone", "address"}
+			labelKeys := []string{"ready", "serving", "hostname", "terminating", "targetref_kind", "targetref_name", "targetref_namespace", "node", "zone", "address"}
 			// Two endpoints may list the same address with the same attributes,
 			// which would otherwise produce identical series.
 			d := newSeriesDeduper(labelKeys)
 			for _, ep := range e.Endpoints {
 
-				var ready, serving, terminating, hostname, targetrefKind, targetrefName, targetrefNamespace, endpointNodename, endpointZone string
+				var ready, serving, terminating, hostname, targetrefKind, targetrefName, targetrefNamespace, nodeName, zone string
 
 				if ep.Conditions.Ready != nil {
 					ready = strconv.FormatBool(*ep.Conditions.Ready)
@@ -179,15 +179,15 @@ func createEndpointsSliceEndpoints() generator.FamilyGenerator {
 				}
 
 				if ep.NodeName != nil {
-					endpointNodename = *ep.NodeName
+					nodeName = *ep.NodeName
 				}
 
 				if ep.Zone != nil {
-					endpointZone = *ep.Zone
+					zone = *ep.Zone
 				}
 
 				for _, address := range ep.Addresses {
-					d.add([]string{ready, serving, hostname, terminating, targetrefKind, targetrefName, targetrefNamespace, endpointNodename, endpointZone, address})
+					d.add([]string{ready, serving, hostname, terminating, targetrefKind, targetrefName, targetrefNamespace, nodeName, zone, address})
 				}
 			}
 			return &metric.Family{

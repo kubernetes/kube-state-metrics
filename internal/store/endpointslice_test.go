@@ -138,8 +138,8 @@ func TestEndpointSliceStore(t *testing.T) {
 					# HELP kube_endpointslice_endpoints_hints Topology routing hints attached to endpoints
 					# TYPE kube_endpointslice_endpoints gauge
 					# TYPE kube_endpointslice_endpoints_hints gauge
-					kube_endpointslice_endpoints{address="10.0.0.1",endpoint_nodename="node",endpoint_zone="west",endpointslice="test_endpointslice-endpoints",hostname="host",namespace="test",ready="true",serving="true",targetref_kind="",targetref_name="",targetref_namespace="",terminating="false"} 1
-					kube_endpointslice_endpoints{address="192.168.1.10",endpoint_nodename="node",endpoint_zone="west",endpointslice="test_endpointslice-endpoints",hostname="host",namespace="test",ready="true",serving="true",targetref_kind="",targetref_name="",targetref_namespace="",terminating="false"} 1
+					kube_endpointslice_endpoints{address="10.0.0.1",endpointslice="test_endpointslice-endpoints",hostname="host",namespace="test",node="node",ready="true",serving="true",targetref_kind="",targetref_name="",targetref_namespace="",terminating="false",zone="west"} 1
+					kube_endpointslice_endpoints{address="192.168.1.10",endpointslice="test_endpointslice-endpoints",hostname="host",namespace="test",node="node",ready="true",serving="true",targetref_kind="",targetref_name="",targetref_namespace="",terminating="false",zone="west"} 1
 				  `,
 
 			MetricNames: []string{
@@ -180,8 +180,8 @@ func TestEndpointSliceStore(t *testing.T) {
         			# TYPE kube_endpointslice_endpoints_hints gauge
          			kube_endpointslice_endpoints_hints{address="10.0.0.1",endpointslice="test_endpointslice-endpoints",for_node="",for_zone="zone1",namespace="test"} 1
 					kube_endpointslice_endpoints_hints{address="10.0.0.1",endpointslice="test_endpointslice-endpoints",for_node="node1",for_zone="",namespace="test"} 1
-         			kube_endpointslice_endpoints{address="10.0.0.1",endpoint_nodename="node",endpoint_zone="west",endpointslice="test_endpointslice-endpoints",hostname="host",namespace="test",ready="true",serving="true",targetref_kind="",targetref_name="",targetref_namespace="",terminating="false"} 1
-					kube_endpointslice_endpoints{address="192.168.1.10",endpoint_nodename="node",endpoint_zone="west",endpointslice="test_endpointslice-endpoints",hostname="host",namespace="test",ready="true",serving="true",targetref_kind="",targetref_name="",targetref_namespace="",terminating="false"} 1
+         			kube_endpointslice_endpoints{address="10.0.0.1",endpointslice="test_endpointslice-endpoints",hostname="host",namespace="test",node="node",ready="true",serving="true",targetref_kind="",targetref_name="",targetref_namespace="",terminating="false",zone="west"} 1
+					kube_endpointslice_endpoints{address="192.168.1.10",endpointslice="test_endpointslice-endpoints",hostname="host",namespace="test",node="node",ready="true",serving="true",targetref_kind="",targetref_name="",targetref_namespace="",terminating="false",zone="west"} 1
 				`,
 
 			MetricNames: []string{
@@ -251,8 +251,8 @@ func TestEndpointSliceStore(t *testing.T) {
 					# TYPE kube_endpointslice_endpoints gauge
 					# TYPE kube_endpointslice_endpoints_hints gauge
 					kube_endpointslice_endpoints_hints{address="10.0.0.3",endpointslice="test_endpointslice-duplicates",for_node="",for_zone="zone-a",namespace="test"} 1
-					kube_endpointslice_endpoints{address="10.0.0.3",endpoint_nodename="",endpoint_zone="",endpointslice="test_endpointslice-duplicates",hostname="",namespace="test",ready="true",serving="",targetref_kind="",targetref_name="",targetref_namespace="",terminating=""} 1
-					kube_endpointslice_endpoints{address="10.0.0.3",endpoint_nodename="",endpoint_zone="",endpointslice="test_endpointslice-duplicates",hostname="",namespace="test",ready="false",serving="",targetref_kind="",targetref_name="",targetref_namespace="",terminating=""} 1
+					kube_endpointslice_endpoints{address="10.0.0.3",endpointslice="test_endpointslice-duplicates",hostname="",namespace="test",node="",ready="true",serving="",targetref_kind="",targetref_name="",targetref_namespace="",terminating="",zone=""} 1
+					kube_endpointslice_endpoints{address="10.0.0.3",endpointslice="test_endpointslice-duplicates",hostname="",namespace="test",node="",ready="false",serving="",targetref_kind="",targetref_name="",targetref_namespace="",terminating="",zone=""} 1
 				`,
 			MetricNames: []string{
 				"kube_endpointslice_endpoints",

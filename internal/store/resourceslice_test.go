@@ -131,6 +131,24 @@ func TestResourceSliceStore(t *testing.T) {
 			MetricNames: []string{"kube_resourceslice_info"},
 		},
 		{
+			// Selection flags set to false select nothing.
+			Obj: &resourcev1.ResourceSlice{
+				ObjectMeta: metav1.ObjectMeta{Name: "slice-none"},
+				Spec: resourcev1.ResourceSliceSpec{
+					Driver:                 "driver-1",
+					AllNodes:               ptr.To(false),
+					PerDeviceNodeSelection: ptr.To(false),
+					Pool:                   resourcev1.ResourcePool{Name: "pool-1"},
+				},
+			},
+			Want: `
+				# HELP kube_resourceslice_info Information about resource slice.
+				# TYPE kube_resourceslice_info gauge
+				kube_resourceslice_info{driver="driver-1",node="",node_selection="",pool="pool-1",resourceslice="slice-none"} 1
+			`,
+			MetricNames: []string{"kube_resourceslice_info"},
+		},
+		{
 			AllowAnnotationsList: []string{"team"},
 			AllowLabelsList:      []string{"app"},
 			Obj: &resourcev1.ResourceSlice{

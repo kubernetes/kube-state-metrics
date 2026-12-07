@@ -109,7 +109,7 @@ func TestResourceClaimStore(t *testing.T) {
 					Allocation: &resourcev1.AllocationResult{
 						Devices: resourcev1.DeviceAllocationResult{
 							Results: []resourcev1.DeviceRequestAllocationResult{
-								{Request: "req-1", Driver: "driver-1", Pool: "pool-1", Device: "device-1", ShareID: ptr.To(types.UID("share-a"))},
+								{Request: "req-1", Driver: "driver-1", Pool: "pool-1", Device: "device-1", ShareID: ptr.To(types.UID("share-a")), AdminAccess: ptr.To(false)},
 								{Request: "req-1", Driver: "driver-1", Pool: "pool-1", Device: "device-1", ShareID: ptr.To(types.UID("share-b"))},
 							},
 						},

@@ -126,6 +126,43 @@ func TestDeviceTaintRuleStore(t *testing.T) {
 			MetricNames: []string{"kube_devicetaintrule_info"},
 		},
 		{
+			// Any one field set makes the selector filtered, not only the driver.
+			Obj: &resourcev1.DeviceTaintRule{
+				ObjectMeta: metav1.ObjectMeta{Name: "rule-pool-only"},
+				Spec: resourcev1.DeviceTaintRuleSpec{
+					DeviceSelector: &resourcev1.DeviceTaintSelector{Pool: ptr.To("pool-1")},
+					Taint: resourcev1.DeviceTaint{
+						Key:    "example.com/drain",
+						Effect: resourcev1.DeviceTaintEffectNoSchedule,
+					},
+				},
+			},
+			Want: `
+				# HELP kube_devicetaintrule_info Information about device taint rule.
+				# TYPE kube_devicetaintrule_info gauge
+				kube_devicetaintrule_info{device="",device_selector="filtered",devicetaintrule="rule-pool-only",driver="",pool="pool-1",taint_effect="NoSchedule",taint_key="example.com/drain",taint_value=""} 1
+			`,
+			MetricNames: []string{"kube_devicetaintrule_info"},
+		},
+		{
+			Obj: &resourcev1.DeviceTaintRule{
+				ObjectMeta: metav1.ObjectMeta{Name: "rule-device-only"},
+				Spec: resourcev1.DeviceTaintRuleSpec{
+					DeviceSelector: &resourcev1.DeviceTaintSelector{Device: ptr.To("device-1")},
+					Taint: resourcev1.DeviceTaint{
+						Key:    "example.com/drain",
+						Effect: resourcev1.DeviceTaintEffectNoSchedule,
+					},
+				},
+			},
+			Want: `
+				# HELP kube_devicetaintrule_info Information about device taint rule.
+				# TYPE kube_devicetaintrule_info gauge
+				kube_devicetaintrule_info{device="device-1",device_selector="filtered",devicetaintrule="rule-device-only",driver="",pool="",taint_effect="NoSchedule",taint_key="example.com/drain",taint_value=""} 1
+			`,
+			MetricNames: []string{"kube_devicetaintrule_info"},
+		},
+		{
 			AllowAnnotationsList: []string{"team"},
 			AllowLabelsList:      []string{"app"},
 			Obj: &resourcev1.DeviceTaintRule{

@@ -103,7 +103,7 @@ var (
 					return &metric.Family{
 						Metrics: []*metric.Metric{
 							{
-								LabelKeys:   []string{"volume_name"},
+								LabelKeys:   []string{"persistentvolume"},
 								LabelValues: []string{*va.Spec.Source.PersistentVolumeName},
 								Value:       1,
 							},

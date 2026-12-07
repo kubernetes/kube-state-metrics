@@ -38,7 +38,11 @@ func readYAMLFile(path string) error {
 // is removed or the returned stop function is called. It watches the parent
 // directory rather than the file itself, so it also sees atomic saves and
 // Kubernetes ConfigMap updates, which swap the ..data symlink instead of
-// writing to the file. onChmod, if set, is called on permission changes.
+// writing to the file. onChmod, if set, is called on permission changes of
+// the file at path itself. When path is a symlink, a chmod of the file it
+// points to is not seen if that file is in another directory, as with the
+// ..data directory of a ConfigMap mount; Kubernetes changes the mode of a
+// mounted file by swapping ..data, which onChange sees.
 func watchFile(path string, onChange, onChmod func(fsnotify.Event)) (stop func(), err error) {
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {

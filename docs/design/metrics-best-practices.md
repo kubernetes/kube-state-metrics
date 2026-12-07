@@ -60,6 +60,18 @@ If an object contains a substructure that links multiple properties together (e.
 
 Some Kubernetes objects have optional fields. In case there is an optional value, the label should still be exposed, ideally as an empty string.
 
+### Label names
+
+Label names are lowercase and separate words with an underscore, like `host_ip` or `reclaim_policy`.
+
+* The label for the object itself is its kind in lowercase, written as one word: `persistentvolumeclaim`, `horizontalpodautoscaler`. Namespaced objects also carry `namespace`.
+* A reference to another object of a fixed kind uses that kind's label, without a `_name` suffix: `node`, `storageclass`, `persistentvolumeclaim`. The same label name lets users join metrics of both objects, for example `kube_pod_info{node}` with `kube_node_info{node}`.
+* Any other single property uses a plain noun: `container`, `volume`.
+* When several labels describe the same thing, they share a prefix and its name is `<prefix>_name`: `owner_kind`, `owner_name` and `owner_is_controller`, or `port_name`, `port_number` and `port_protocol`. A reference whose kind is not fixed takes this form, with a `<prefix>_kind` label next to it.
+* Other terms from the Kubernetes API are split into words: `resource_api_group`, `scaletargetref_api_version`. Kinds are the exception, they stay one word.
+
+Some older labels do not follow this and are kept for stability, for example `job_name`, and `priority_class` and `service_account` on `kube_pod_info`.
+
 ### Timestamps
 
 Timestamps like creation time or modification time should be exposed as a value. The metric should end with `_timestamp_seconds`. The date value is represented in [UNIX epoch seconds](https://en.wikipedia.org/wiki/Unix_time).

@@ -73,7 +73,6 @@ See each file for specific documentation about the exposed metrics:
 * [ClusterTrustBundle Metrics](metrics/auth/clustertrustbundle-metrics.md)
 * [EndpointSlice Metrics](metrics/service/endpointslice-metrics.md)
 * [IngressClass Metrics](metrics/service/ingressclass-metrics.md)
-* [PodCertificateRequest Metrics](metrics/auth/podcertificaterequest-metrics.md)
 * [Role Metrics](metrics/auth/role-metrics.md)
 * [RoleBinding Metrics](metrics/auth/rolebinding-metrics.md)
 * [ServiceAccount Metrics](metrics/auth/serviceaccount-metrics.md)

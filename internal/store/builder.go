@@ -411,7 +411,6 @@ var availableStores = map[string]func(f *Builder) []cache.Store{
 	"nodes":                             func(b *Builder) []cache.Store { return b.buildNodeStores() },
 	"persistentvolumeclaims":            func(b *Builder) []cache.Store { return b.buildPersistentVolumeClaimStores() },
 	"persistentvolumes":                 func(b *Builder) []cache.Store { return b.buildPersistentVolumeStores() },
-	"podcertificaterequests":            func(b *Builder) []cache.Store { return b.buildPodCertificateRequestStores() },
 	"poddisruptionbudgets":              func(b *Builder) []cache.Store { return b.buildPodDisruptionBudgetStores() },
 	"pods":                              func(b *Builder) []cache.Store { return b.buildPodStores() },
 	"replicasets":                       func(b *Builder) []cache.Store { return b.buildReplicaSetStores() },
@@ -574,10 +573,6 @@ func (b *Builder) buildCsrStores() []cache.Store {
 
 func (b *Builder) buildClusterTrustBundleStores() []cache.Store {
 	return b.buildClusterScopedStores(clusterTrustBundleMetricFamilies(b.allowAnnotationsList["clustertrustbundles"], b.allowLabelsList["clustertrustbundles"]), &certv1.ClusterTrustBundle{}, createClusterTrustBundleListWatch, b.useAPIServerCache, b.objectLimit)
-}
-
-func (b *Builder) buildPodCertificateRequestStores() []cache.Store {
-	return b.buildStoresFunc(podCertificateRequestMetricFamilies(b.allowAnnotationsList["podcertificaterequests"], b.allowLabelsList["podcertificaterequests"]), &certv1.PodCertificateRequest{}, createPodCertificateRequestListWatch, b.useAPIServerCache, b.objectLimit)
 }
 
 func (b *Builder) buildValidatingAdmissionPolicyStores() []cache.Store {

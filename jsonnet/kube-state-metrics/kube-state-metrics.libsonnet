@@ -113,7 +113,6 @@
         resources: [
           'certificatesigningrequests',
           'clustertrustbundles',
-          'podcertificaterequests',
         ],
         verbs: ['list', 'watch'],
       },

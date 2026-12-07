@@ -285,7 +285,6 @@ func TestDefaultCollectorMetricsAvailable(t *testing.T) {
 		"clustertrustbundle":    true,
 		"endpoint":              true,
 		"ingressclass":          true,
-		"podcertificaterequest": true,
 		"role":                  true,
 		"rolebinding":           true,
 		"serviceaccount":        true,

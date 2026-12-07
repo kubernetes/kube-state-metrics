@@ -87,7 +87,7 @@ func TestResourceClaimStore(t *testing.T) {
 			Want: metadata + `
 				kube_resourceclaim_created{namespace="ns-1",resourceclaim="claim-1"} 1.5e+09
 				kube_resourceclaim_status_allocated{namespace="ns-1",resourceclaim="claim-1"} 1
-				kube_resourceclaim_status_reserved_for{consumer_apigroup="apps",consumer_name="dep-1",consumer_resource="deployments",consumer_uid="uid-1",namespace="ns-1",resourceclaim="claim-1"} 1
+				kube_resourceclaim_status_reserved_for{consumer_api_group="apps",consumer_name="dep-1",consumer_resource="deployments",consumer_uid="uid-1",namespace="ns-1",resourceclaim="claim-1"} 1
 				kube_resourceclaim_status_allocation_device_info{admin_access="false",device="device-1",driver="driver-1",namespace="ns-1",pool="pool-1",request="req-1",resourceclaim="claim-1",share_id=""} 1
 				kube_resourceclaim_status_allocation_device_info{admin_access="true",device="device-1",driver="driver-1",namespace="ns-1",pool="pool-1",request="req-monitor",resourceclaim="claim-1",share_id=""} 1
 			`,

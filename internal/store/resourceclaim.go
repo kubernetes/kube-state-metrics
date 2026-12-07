@@ -89,7 +89,7 @@ func resourceClaimMetricFamilies(allowAnnotationsList, allowLabelsList []string)
 				ms := make([]*metric.Metric, len(rc.Status.ReservedFor))
 				for i, res := range rc.Status.ReservedFor {
 					ms[i] = &metric.Metric{
-						LabelKeys:   []string{"consumer_apigroup", "consumer_resource", "consumer_name", "consumer_uid"},
+						LabelKeys:   []string{"consumer_api_group", "consumer_resource", "consumer_name", "consumer_uid"},
 						LabelValues: []string{res.APIGroup, res.Resource, res.Name, string(res.UID)},
 						Value:       1,
 					}

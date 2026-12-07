@@ -82,7 +82,7 @@ func TestDeviceClassStore(t *testing.T) {
 				# HELP kube_deviceclass_labels Kubernetes labels converted to Prometheus labels.
 				# TYPE kube_deviceclass_labels gauge
 				kube_deviceclass_annotations{annotation_team="gpu",deviceclass="deviceclass-labels"} 1
-				kube_deviceclass_labels{label_app="trainer",deviceclass="deviceclass-labels"} 1
+				kube_deviceclass_labels{deviceclass="deviceclass-labels",label_app="trainer"} 1
 			`,
 			MetricNames: []string{"kube_deviceclass_annotations", "kube_deviceclass_labels"},
 		},

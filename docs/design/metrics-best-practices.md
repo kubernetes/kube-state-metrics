@@ -65,10 +65,12 @@ Some Kubernetes objects have optional fields. In case there is an optional value
 Label names are lowercase and separate words with an underscore, like `host_ip` or `reclaim_policy`.
 
 * The label for the object itself is its kind in lowercase, written as one word: `persistentvolumeclaim`, `horizontalpodautoscaler`. Namespaced objects also carry `namespace`.
-* A reference to another object of a fixed kind uses that kind's label, without a `_name` suffix: `node`, `storageclass`, `persistentvolumeclaim`. The same label name lets users join metrics of both objects, for example `kube_pod_info{node}` with `kube_node_info{node}`.
+* A reference to another object of a fixed kind uses that kind's label, without a `_name` suffix: `node`, `storageclass`, `persistentvolumeclaim`. The same label name lets users join metrics of both objects, for example `kube_pod_info{node}` with `kube_node_info{node}`. This applies when the referenced object is cluster-scoped or in the same namespace as the object.
 * Any other single property uses a plain noun: `container`, `volume`.
 * When several labels describe the same thing, they share a prefix and its name is `<prefix>_name`: `owner_kind`, `owner_name` and `owner_is_controller`, or `port_name`, `port_number` and `port_protocol`. A reference whose kind is not fixed takes this form, with a `<prefix>_kind` label next to it.
+* A reference to an object in another namespace also takes this form, with a `<prefix>_namespace` label, as `namespace` already holds the namespace of the object itself: `service_name` and `service_namespace`, or `targetref_name` and `targetref_namespace`.
 * Other terms from the Kubernetes API are split into words: `resource_api_group`, `scaletargetref_api_version`. Kinds are the exception, they stay one word.
+* Labels that Prometheus attaches to every series, `job` and `instance`, are not used: by default Prometheus renames them to `exported_job` and `exported_instance`, and with `honor_labels: true` they would replace the labels of the scrape target. Where the rules above give one of them, the label is `<kind>_name`, like `job_name` for Jobs.
 
 ### Timestamps
 

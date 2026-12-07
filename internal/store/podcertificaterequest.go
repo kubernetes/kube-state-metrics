@@ -216,9 +216,7 @@ func wrapPodCertificateRequestFunc(f func(*certv1.PodCertificateRequest) *metric
 
 		metricFamily := f(podCertificateRequest)
 
-		for _, m := range metricFamily.Metrics {
-			m.LabelKeys, m.LabelValues = mergeKeyValues(descPodCertificateRequestLabelsDefaultLabels, []string{podCertificateRequest.Namespace, podCertificateRequest.Name}, m.LabelKeys, m.LabelValues)
-		}
+		metricFamily.SetDefaultLabels(descPodCertificateRequestLabelsDefaultLabels, podCertificateRequest.Namespace, podCertificateRequest.Name)
 
 		return metricFamily
 	}

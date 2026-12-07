@@ -210,9 +210,7 @@ func wrapClusterTrustBundleFunc(f func(*certv1.ClusterTrustBundle) *metric.Famil
 
 		metricFamily := f(clusterTrustBundle)
 
-		for _, m := range metricFamily.Metrics {
-			m.LabelKeys, m.LabelValues = mergeKeyValues(descClusterTrustBundleLabelsDefaultLabels, []string{clusterTrustBundle.Name}, m.LabelKeys, m.LabelValues)
-		}
+		metricFamily.SetDefaultLabels(descClusterTrustBundleLabelsDefaultLabels, clusterTrustBundle.Name)
 
 		return metricFamily
 	}

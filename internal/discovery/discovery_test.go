@@ -599,3 +599,63 @@ func TestRetryBackoff(t *testing.T) {
 		}
 	}
 }
+
+func TestExtractGVKPsScope(t *testing.T) {
+	crd := func(scope any) *unstructured.Unstructured {
+		spec := map[string]any{
+			"group":    "testgroup",
+			"names":    map[string]any{"kind": "TestObject", "plural": "testobjects"},
+			"versions": []any{map[string]any{"name": "v1", "served": true}},
+		}
+		if scope != nil {
+			spec["scope"] = scope
+		}
+		return &unstructured.Unstructured{Object: map[string]any{"spec": spec}}
+	}
+
+	testcases := []struct {
+		desc  string
+		scope any
+		want  bool
+	}{
+		{desc: "cluster-scoped", scope: "Cluster", want: true},
+		{desc: "namespaced", scope: "Namespaced", want: false},
+		{desc: "missing scope stays namespaced", scope: nil, want: false},
+		{desc: "non-string scope stays namespaced", scope: 1, want: false},
+	}
+	for _, tc := range testcases {
+		got := extractGVKPs(crd(tc.scope))
+		if len(got) != 1 {
+			t.Fatalf("testcase: %s: got %d GVKPs, want 1", tc.desc, len(got))
+		}
+		if got[0].ClusterScoped != tc.want {
+			t.Errorf("testcase: %s: got ClusterScoped=%t, want %t", tc.desc, got[0].ClusterScoped, tc.want)
+		}
+	}
+}
+
+func TestResolveGVKToGVKPsKeepsScope(t *testing.T) {
+	r := &CRDiscoverer{
+		Map: map[string]map[string][]kindPlural{
+			"karpenter.sh": {
+				"v1": {
+					{Kind: "NodeClaim", Plural: "nodeclaims", ClusterScoped: true},
+				},
+			},
+		},
+	}
+	for _, gvk := range []schema.GroupVersionKind{
+		{Group: "karpenter.sh", Version: "v1", Kind: "NodeClaim"},
+		{Group: "karpenter.sh", Version: "v1", Kind: "*"},
+		{Group: "karpenter.sh", Version: "*", Kind: "NodeClaim"},
+		{Group: "karpenter.sh", Version: "*", Kind: "*"},
+	} {
+		got, err := r.ResolveGVKToGVKPs(gvk)
+		if err != nil {
+			t.Fatalf("%v: unexpected error: %v", gvk, err)
+		}
+		if len(got) != 1 || !got[0].ClusterScoped {
+			t.Errorf("%v: got %+v, want one cluster-scoped GVKP", gvk, got)
+		}
+	}
+}

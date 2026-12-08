@@ -262,6 +262,9 @@ func (b *Builder) WithCustomResourceStoreFactories(fs ...customresource.Registry
 			gvrString = f.Name()
 		}
 		replaced := registerStore(gvrString, func(b *Builder) []cache.Store {
+			if s, ok := f.(customresource.ClusterScopedRegistryFactory); ok && s.IsClusterScoped() {
+				return b.buildClusterScopedCustomResourceStores(f)
+			}
 			return b.buildCustomResourceStoresFunc(
 				f.Name(),
 				f.MetricFamilyGenerators(),
@@ -645,6 +648,22 @@ func (b *Builder) buildClusterScopedStores(
 	defer func() { b.namespaces = originalNamespaces }()
 
 	return b.buildStoresFunc(metricFamilies, expectedType, clusterScopedListWatch, useAPIServerCache, objectLimit)
+}
+
+// buildClusterScopedCustomResourceStores is buildClusterScopedStores for a
+// cluster-scoped custom resource: a single store across all namespaces, listed
+// without the namespace field selector, which the API server rejects for
+// cluster-scoped resources.
+func (b *Builder) buildClusterScopedCustomResourceStores(f customresource.RegistryFactory) []cache.Store {
+	clusterScopedListWatch := func(customResourceClient any, _ string, _ string) cache.ListerWatcher {
+		return f.ListWatch(customResourceClient, v1.NamespaceAll, "")
+	}
+
+	originalNamespaces := b.namespaces
+	b.namespaces = options.NamespaceList{v1.NamespaceAll}
+	defer func() { b.namespaces = originalNamespaces }()
+
+	return b.buildCustomResourceStoresFunc(f.Name(), f.MetricFamilyGenerators(), f.ExpectedType(), clusterScopedListWatch, b.useAPIServerCache, b.objectLimit)
 }
 
 func (b *Builder) buildStores(

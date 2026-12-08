@@ -24,6 +24,8 @@ import (
 type groupVersionKindPlural struct {
 	schema.GroupVersionKind
 	Plural string
+	// ClusterScoped is true when the CRD's spec.scope is Cluster.
+	ClusterScoped bool
 }
 
 func (g groupVersionKindPlural) String() string {
@@ -35,8 +37,9 @@ func gvkpKey(gvkp groupVersionKindPlural) string {
 }
 
 type kindPlural struct {
-	Kind   string
-	Plural string
+	Kind          string
+	Plural        string
+	ClusterScoped bool
 }
 
 // CRDiscoverer provides a cache of the collected GVKs, along with helper utilities.
@@ -117,7 +120,7 @@ func (r *CRDiscoverer) clearMissingGVKWarningLocked(gvk schema.GroupVersionKind)
 
 // AppendToMap appends the given GVKs to the cache.
 // It returns true when at least one kind entry was added or an existing kind's
-// plural changed.
+// plural or scope changed.
 func (r *CRDiscoverer) AppendToMap(gvkps ...groupVersionKindPlural) bool {
 	changed := false
 	if r.Map == nil {
@@ -137,8 +140,9 @@ func (r *CRDiscoverer) AppendToMap(gvkps ...groupVersionKindPlural) bool {
 		for i, existing := range r.Map[gvkp.Group][gvkp.Version] {
 			if existing.Kind == gvkp.Kind {
 				alreadyExists = true
-				if existing.Plural != gvkp.Plural {
+				if existing.Plural != gvkp.Plural || existing.ClusterScoped != gvkp.ClusterScoped {
 					r.Map[gvkp.Group][gvkp.Version][i].Plural = gvkp.Plural
+					r.Map[gvkp.Group][gvkp.Version][i].ClusterScoped = gvkp.ClusterScoped
 					changed = true
 					r.replaceStopChan(gvkp.GroupVersionKind.String())
 				}
@@ -146,7 +150,7 @@ func (r *CRDiscoverer) AppendToMap(gvkps ...groupVersionKindPlural) bool {
 			}
 		}
 		if !alreadyExists {
-			r.Map[gvkp.Group][gvkp.Version] = append(r.Map[gvkp.Group][gvkp.Version], kindPlural{Kind: gvkp.Kind, Plural: gvkp.Plural})
+			r.Map[gvkp.Group][gvkp.Version] = append(r.Map[gvkp.Group][gvkp.Version], kindPlural{Kind: gvkp.Kind, Plural: gvkp.Plural, ClusterScoped: gvkp.ClusterScoped})
 			changed = true
 		}
 		if _, exists := r.GVKToReflectorStopChanMap[gvkp.GroupVersionKind.String()]; !exists {

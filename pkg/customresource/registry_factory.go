@@ -116,3 +116,15 @@ type RegistryFactory interface {
 	// }
 	ListWatch(customResourceClient any, ns string, fieldSelector string) cache.ListerWatcher
 }
+
+// ClusterScopedRegistryFactory is an optional interface for a RegistryFactory.
+// When IsClusterScoped returns true, kube-state-metrics builds a single store for
+// the custom resource across all namespaces, whatever --namespaces is set to, and
+// calls ListWatch with an empty namespace and no field selector: the namespace
+// field selector that --namespaces-denylist produces is rejected by the API
+// server for cluster-scoped resources.
+type ClusterScopedRegistryFactory interface {
+	RegistryFactory
+	// IsClusterScoped reports whether the custom resource is cluster-scoped.
+	IsClusterScoped() bool
+}

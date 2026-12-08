@@ -202,6 +202,28 @@ func TestAppendToMapRefreshesPlural(t *testing.T) {
 	}
 }
 
+func TestAppendToMapRefreshesScope(t *testing.T) {
+	gvkp := groupVersionKindPlural{Group: "example.com", Version: "v1", Kind: "Foo", Plural: "foos"}
+	updated := gvkp
+	updated.ClusterScoped = true
+
+	r := &CRDiscoverer{}
+	r.AppendToMap(gvkp)
+	oldCh := r.GVKToReflectorStopChanMap[gvkp.GroupVersionKind.String()]
+
+	if !r.AppendToMap(updated) {
+		t.Fatal("scope refresh should report change")
+	}
+	if !r.Map[gvkp.Group][gvkp.Version][0].ClusterScoped {
+		t.Fatal("expected refreshed scope")
+	}
+	select {
+	case <-oldCh:
+	default:
+		t.Fatal("expected scope refresh to close the previous stop channel")
+	}
+}
+
 func TestRemoveFromMapReturnsWhetherChanged(t *testing.T) {
 	gvkp := groupVersionKindPlural{Group: "example.com", Version: "v1", Kind: "Foo", Plural: "foos"}
 	r := &CRDiscoverer{}

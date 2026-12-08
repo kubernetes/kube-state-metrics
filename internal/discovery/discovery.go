@@ -93,6 +93,11 @@ func extractGVKPs(obj any) []groupVersionKindPlural {
 		klog.ErrorS(nil, "CRD spec has no plural", "crd", u.GetName())
 		return nil
 	}
+	// spec.scope is required too. A missing or unreadable value keeps the
+	// namespaced handling used before the scope was read, rather than skipping
+	// the CRD.
+	scope, _ := objSpec["scope"].(string)
+	clusterScoped := scope == "Cluster"
 	versions, ok := objSpec["versions"].([]any)
 	if !ok {
 		klog.ErrorS(nil, "CRD spec has no versions list", "crd", u.GetName())
@@ -135,10 +140,11 @@ func extractGVKPs(obj any) []groupVersionKindPlural {
 			}
 		}
 		gvkps = append(gvkps, groupVersionKindPlural{
-			Group:   g,
-			Version: v,
-			Kind:    k,
-			Plural:  p,
+			Group:         g,
+			Version:       v,
+			Kind:          k,
+			Plural:        p,
+			ClusterScoped: clusterScoped,
 		})
 	}
 	if len(gvkps) == 0 && parseFailed {
@@ -236,10 +242,11 @@ func (r *CRDiscoverer) ResolveGVKToGVKPs(gvk schema.GroupVersionKind) (resolvedG
 					r.clearMissingGVKWarningLocked(gvk)
 					resolvedGVKPs = []groupVersionKindPlural{
 						{
-							Group:   g,
-							Version: v,
-							Kind:    k,
-							Plural:  el.Plural,
+							Group:         g,
+							Version:       v,
+							Kind:          k,
+							Plural:        el.Plural,
+							ClusterScoped: el.ClusterScoped,
 						},
 					}
 					return
@@ -252,10 +259,11 @@ func (r *CRDiscoverer) ResolveGVKToGVKPs(gvk schema.GroupVersionKind) (resolvedG
 			kinds := r.Map[g][v]
 			for _, el := range kinds {
 				resolvedGVKPs = append(resolvedGVKPs, groupVersionKindPlural{
-					Group:   g,
-					Version: v,
-					Kind:    el.Kind,
-					Plural:  el.Plural,
+					Group:         g,
+					Version:       v,
+					Kind:          el.Kind,
+					Plural:        el.Plural,
+					ClusterScoped: el.ClusterScoped,
 				})
 			}
 		}
@@ -265,10 +273,11 @@ func (r *CRDiscoverer) ResolveGVKToGVKPs(gvk schema.GroupVersionKind) (resolvedG
 				for _, el := range kinds {
 					if el.Kind == k {
 						resolvedGVKPs = append(resolvedGVKPs, groupVersionKindPlural{
-							Group:   g,
-							Version: version,
-							Kind:    k,
-							Plural:  el.Plural,
+							Group:         g,
+							Version:       version,
+							Kind:          k,
+							Plural:        el.Plural,
+							ClusterScoped: el.ClusterScoped,
 						})
 					}
 				}
@@ -279,10 +288,11 @@ func (r *CRDiscoverer) ResolveGVKToGVKPs(gvk schema.GroupVersionKind) (resolvedG
 			for version, kinds := range versions {
 				for _, el := range kinds {
 					resolvedGVKPs = append(resolvedGVKPs, groupVersionKindPlural{
-						Group:   g,
-						Version: version,
-						Kind:    el.Kind,
-						Plural:  el.Plural,
+						Group:         g,
+						Version:       version,
+						Kind:          el.Kind,
+						Plural:        el.Plural,
+						ClusterScoped: el.ClusterScoped,
 					})
 				}
 			}

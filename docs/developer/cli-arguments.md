@@ -52,6 +52,7 @@ Flags:
       --custom-resource-state-config-file string             Path to a Custom Resource State Metrics config file (experimental)
       --custom-resource-state-only                           Only provide Custom Resource State metrics (experimental)
       --enable-gzip-encoding                                 Gzip responses when requested by clients via 'Accept-Encoding: gzip' header.
+      --enable-otlp-export                                   Enable export of metrics via OTLP. (experimental)
   -h, --help                                                 Print Help text
       --host string                                          Host to expose metrics on. (default "::")
       --kubeconfig string                                    Absolute path to the kubeconfig file
@@ -71,6 +72,13 @@ Flags:
       --node string                                          Name of the node that contains the kube-state-metrics pod. Most likely it should be passed via the downward API. This is used for daemonset sharding. Only available for resources (pod metrics) that support spec.nodeName fieldSelector. This is experimental.
       --object-limit int                                     The maximum number of objects per resource that kube-state-metrics keeps from the API Server. (experimental)
       --one_output                                           If true, only write logs to their native severity level (vs also writing to each lower severity level; no effect when -logtostderr=true)
+      --otlp-compression string                              Compression to use for OTLP export (gzip or none). (experimental) (default "gzip")
+      --otlp-endpoint string                                 The endpoint for OTLP export. (experimental)
+      --otlp-insecure                                        Enable insecure OTLP connection. (experimental)
+      --otlp-interval duration                               The interval for OTLP export. (experimental) (default 1m0s)
+      --otlp-mode string                                     Shape of the OTLP export: prometheus exports the metrics as /metrics serves them, semconv follows the OpenTelemetry semantic conventions for Kubernetes, with a resource per object. (experimental) (default "prometheus")
+      --otlp-protocol string                                 The protocol for OTLP export (grpc or http). (experimental) (default "grpc")
+      --otlp-url-path string                                 The URL path for OTLP HTTP export. (experimental)
       --pod string                                           Name of the pod that contains the kube-state-metrics container. When set, it is expected that --pod and --pod-namespace are both set. Most likely this should be passed via the downward API. This is used for auto-detecting sharding. If set, this has preference over statically configured sharding.
       --pod-namespace string                                 Name of the namespace of the pod specified by --pod. When set, it is expected that --pod and --pod-namespace are both set. Most likely this should be passed via the downward API. This is used for auto-detecting sharding. If set, this has preference over statically configured sharding.
       --port int                                             Port to expose metrics on. (default 8080)
@@ -80,7 +88,7 @@ Flags:
       --server-read-timeout duration                         The maximum duration for reading the entire request, including the body. Align with the scrape interval or timeout of scraping clients.  (default 1m0s)
       --server-write-timeout duration                        The maximum duration before timing out writes of the response. Align with the scrape interval or timeout of scraping clients.. (default 1m0s)
       --shard int32                                          The instances shard nominal (zero indexed) within the total number of shards. (default 0)
-      --shutdown-delay duration                              How long to keep serving after receiving SIGTERM before shutting down, so that service discovery can stop sending scrapes to this instance first. In-flight requests are then given up to 3s to finish. Keep it below the pod's terminationGracePeriodSeconds minus those 3s.
+      --shutdown-delay duration                              How long to keep serving after receiving SIGTERM before shutting down, so that service discovery can stop sending scrapes to this instance first. In-flight requests are then given up to 3s to finish. Keep it below the pod's terminationGracePeriodSeconds minus those 3s, or minus 6s with --enable-otlp-export, for the final OTLP export.
       --skip_headers                                         If true, avoid header prefixes in the log messages
       --skip_log_headers                                     If true, avoid headers when opening log files (no effect when -logtostderr=true)
       --stderrthreshold severity                             logs at or above this threshold go to stderr when writing to files and stderr (no effect when -logtostderr=true or -alsologtostderr=true unless -legacy_stderr_threshold_behavior=false) (default 2)

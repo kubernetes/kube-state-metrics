@@ -71,6 +71,16 @@ type MetricsWriterList []*MetricsWriter
 type MetricsWriter struct {
 	stores       []*MetricsStore
 	ResourceName string
+
+	// families caches what Families returns. It is a pointer because
+	// WriteAll takes the writer by value.
+	families *familiesCache
+}
+
+// familiesCache holds the family metadata of a writer, parsed once.
+type familiesCache struct {
+	once     sync.Once
+	metadata []FamilyMetadata
 }
 
 // NewMetricsWriter creates a new MetricsWriter.
@@ -78,8 +88,90 @@ func NewMetricsWriter(resourceName string, stores ...*MetricsStore) *MetricsWrit
 	return &MetricsWriter{
 		stores:       stores,
 		ResourceName: resourceName,
+		families:     &familiesCache{},
 	}
 }
+
+// FamilyMetadata describes a metric family as declared by its header.
+type FamilyMetadata struct {
+	// Name is the name of the family.
+	Name string
+	// Help is the help text, unescaped.
+	Help string
+	// Type is the declared type, e.g. "gauge", "counter", "info" or
+	// "stateset".
+	Type string
+}
+
+// Families returns the metadata of the families the writer renders, indexed
+// the same way as the rendered families RangeObjects hands out. The headers
+// are parsed on the first call, so that writers pay nothing for it unless it
+// is used. The result is shared and must not be modified.
+func (m *MetricsWriter) Families() []FamilyMetadata {
+	if len(m.stores) == 0 {
+		return nil
+	}
+	// Writers built without NewMetricsWriter, such as those SanitizeHeaders
+	// returns for a scrape, have no cache.
+	if m.families == nil {
+		return parseFamilyMetadata(m.stores[0].headers)
+	}
+	m.families.once.Do(func() {
+		m.families.metadata = parseFamilyMetadata(m.stores[0].headers)
+	})
+	return m.families.metadata
+}
+
+// Synced reports whether every store of the writer has completed its initial
+// list.
+func (m *MetricsWriter) Synced() bool {
+	for _, s := range m.stores {
+		if !s.HasSynced() {
+			return false
+		}
+	}
+	return true
+}
+
+// RangeObjects calls fn with the rendered families of each object in the
+// writer's stores, one byte slice per family in the text exposition format.
+// The byte slices are shared with WriteAll and must not be modified.
+func (m *MetricsWriter) RangeObjects(fn func(families [][]byte)) {
+	for _, s := range m.stores {
+		s.metrics.Range(func(_ any, value any) bool {
+			fn(value.([][]byte))
+			return true
+		})
+	}
+}
+
+// parseFamilyMetadata parses the name, help text and type that each header
+// declares.
+func parseFamilyMetadata(headers []string) []FamilyMetadata {
+	metadata := make([]FamilyMetadata, len(headers))
+	for i, h := range headers {
+		for line := range strings.Lines(h) {
+			line = strings.TrimSuffix(line, "\n")
+			switch {
+			case strings.HasPrefix(line, helpPrefix):
+				name, help, _ := strings.Cut(line[len(helpPrefix):], " ")
+				metadata[i].Name = name
+				metadata[i].Help = help
+				if strings.IndexByte(help, '\\') >= 0 {
+					metadata[i].Help = unescapeHelp.Replace(help)
+				}
+			case strings.HasPrefix(line, typePrefix):
+				name, typ, _ := strings.Cut(line[len(typePrefix):], " ")
+				metadata[i].Name = name
+				metadata[i].Type = typ
+			}
+		}
+	}
+	return metadata
+}
+
+// unescapeHelp reverses the escaping of backslashes and newlines in help text.
+var unescapeHelp = strings.NewReplacer(`\\`, `\`, `\n`, "\n")
 
 // WriteAll writes out metrics from the underlying stores to the given writer.
 //
@@ -237,6 +329,7 @@ func SanitizeHeaders(contentType expfmt.Format, writers MetricsWriterList) Metri
 				metrics:               store.metrics,
 				lastResourceVersion:   store.lastResourceVersion,
 				lastResourceVersionMu: store.lastResourceVersionMu,
+				synced:                store.synced,
 			}
 			if i == 0 {
 				clonedHeaders := make([]string, len(store.headers))

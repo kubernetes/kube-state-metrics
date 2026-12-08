@@ -15,6 +15,7 @@ package discovery
 
 import (
 	"fmt"
+	"strconv"
 	"sync"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -32,8 +33,10 @@ func (g groupVersionKindPlural) String() string {
 	return fmt.Sprintf("%s/%s, Kind=%s, Plural=%s", g.Group, g.Version, g.Kind, g.Plural)
 }
 
+// gvkpKey includes the scope: if the informer misses a CRD deletion, a
+// replacement that only changes spec.scope is delivered as an update.
 func gvkpKey(gvkp groupVersionKindPlural) string {
-	return gvkp.GroupVersionKind.String() + "\x00" + gvkp.Plural
+	return gvkp.GroupVersionKind.String() + "\x00" + gvkp.Plural + "\x00" + strconv.FormatBool(gvkp.ClusterScoped)
 }
 
 type kindPlural struct {
@@ -242,7 +245,7 @@ func (r *CRDiscoverer) applyCRDUpdate(oldGVKPs, newGVKPs []groupVersionKindPlura
 	return changed
 }
 
-// equalGVKPSet reports whether a and b contain the same GVK+plural entries,
+// equalGVKPSet reports whether a and b contain the same GVK+plural+scope entries,
 // ignoring order.
 func equalGVKPSet(a, b []groupVersionKindPlural) bool {
 	if len(a) != len(b) {

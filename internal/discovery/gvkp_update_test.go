@@ -224,6 +224,38 @@ func TestAppendToMapRefreshesScope(t *testing.T) {
 	}
 }
 
+// A CRD replaced while the informer missed its deletion arrives as an update.
+// If only the scope changed, the cache must still pick it up.
+func TestCRDUpdateRefreshesScope(t *testing.T) {
+	namespaced := groupVersionKindPlural{Group: "example.com", Version: "v1", Kind: "Foo", Plural: "foos"}
+	clusterScoped := namespaced
+	clusterScoped.ClusterScoped = true
+
+	r := &CRDiscoverer{}
+	r.AppendToMap(namespaced)
+	oldCh := r.GVKToReflectorStopChanMap[namespaced.GroupVersionKind.String()]
+
+	if !r.applyCRDUpdate([]groupVersionKindPlural{namespaced}, []groupVersionKindPlural{clusterScoped}) {
+		t.Fatal("scope-only update should report change")
+	}
+	if !r.WasUpdated {
+		t.Fatal("expected WasUpdated after a scope-only update")
+	}
+	if kinds := r.Map[namespaced.Group][namespaced.Version]; len(kinds) != 1 || !kinds[0].ClusterScoped {
+		t.Fatalf("expected one cluster-scoped entry, got %+v", kinds)
+	}
+	select {
+	case <-oldCh:
+	default:
+		t.Fatal("expected the previous stop channel to be closed")
+	}
+
+	r.WasUpdated = false
+	if r.applyCRDUpdate([]groupVersionKindPlural{clusterScoped}, []groupVersionKindPlural{clusterScoped}) {
+		t.Fatal("an unchanged update should stay a no-op")
+	}
+}
+
 func TestRemoveFromMapReturnsWhetherChanged(t *testing.T) {
 	gvkp := groupVersionKindPlural{Group: "example.com", Version: "v1", Kind: "Foo", Plural: "foos"}
 	r := &CRDiscoverer{}

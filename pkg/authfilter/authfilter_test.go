@@ -46,6 +46,7 @@ const validToken = "valid-token"
 type fakeAPIServer struct {
 	tokenReviews, subjectAccessReviews int
 	allowedPaths                       []string
+	users                              map[string]authenticationv1.UserInfo
 	lastSAR                            authorizationv1.SubjectAccessReviewSpec
 	tokenReviewErrs                    []error
 	tokenReviewStatusError             string
@@ -61,7 +62,9 @@ func (s *fakeAPIServer) filter() *Filter {
 			return true, nil, err
 		}
 		review := action.(k8stesting.CreateAction).GetObject().(*authenticationv1.TokenReview).DeepCopy()
-		if review.Spec.Token == validToken {
+		if u, ok := s.users[review.Spec.Token]; ok {
+			review.Status = authenticationv1.TokenReviewStatus{Authenticated: true, User: u}
+		} else if review.Spec.Token == validToken {
 			review.Status = authenticationv1.TokenReviewStatus{
 				Authenticated: true,
 				User: authenticationv1.UserInfo{
@@ -150,6 +153,34 @@ func TestSubjectAccessReviewSpec(t *testing.T) {
 	if got.User != want.User || got.UID != want.UID || !slices.Equal(got.Groups, want.Groups) ||
 		!slices.Equal(got.Extra["scope"], want.Extra["scope"]) || *got.NonResourceAttributes != *want.NonResourceAttributes {
 		t.Errorf("got SubjectAccessReview spec %+v, want %+v", got, want)
+	}
+}
+
+// system:authenticated is added the way k8s.io/apiserver's
+// AuthenticatedGroupAdder does it.
+func TestAuthenticatedGroup(t *testing.T) {
+	tests := []struct {
+		name string
+		user authenticationv1.UserInfo
+		want []string
+	}{
+		{name: "user", user: authenticationv1.UserInfo{Username: "alice", Groups: []string{"dev"}}, want: []string{"dev", "system:authenticated"}},
+		{name: "user without groups", user: authenticationv1.UserInfo{Username: "alice"}, want: []string{"system:authenticated"}},
+		{name: "already authenticated", user: authenticationv1.UserInfo{Username: "alice", Groups: []string{"system:authenticated", "dev"}}, want: []string{"system:authenticated", "dev"}},
+		{name: "anonymous", user: authenticationv1.UserInfo{Username: "system:anonymous"}, want: nil},
+		{name: "unauthenticated group", user: authenticationv1.UserInfo{Username: "alice", Groups: []string{"system:unauthenticated"}}, want: []string{"system:unauthenticated"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &fakeAPIServer{users: map[string]authenticationv1.UserInfo{"token": tc.user}}
+			serve(t, s.filter().Wrap(http.NotFoundHandler()), http.MethodGet, "/metrics", "Bearer token")
+			if s.subjectAccessReviews != 1 {
+				t.Fatalf("got %d SubjectAccessReviews, want 1", s.subjectAccessReviews)
+			}
+			if got := s.lastSAR.Groups; !slices.Equal(got, tc.want) {
+				t.Errorf("got groups %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

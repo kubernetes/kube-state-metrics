@@ -54,6 +54,8 @@ const (
 	denyCacheTTL        = 30 * time.Second
 	cacheSize           = 8192
 	allAuthenticatedGrp = "system:authenticated"
+	allUnauthenticated  = "system:unauthenticated"
+	anonymousUser       = "system:anonymous"
 
 	// The maximum length of requester-controlled attributes to allow caching.
 	// It is k8s.io/apiserver's webhook authorizer limit.
@@ -193,11 +195,24 @@ func (f *Filter) authenticate(ctx context.Context, token string) (authentication
 	}
 
 	r := tokenResult{user: result.Status.User, authenticated: result.Status.Authenticated}
-	if r.authenticated && !slices.Contains(r.user.Groups, allAuthenticatedGrp) {
+	if r.authenticated && addAuthenticatedGroup(r.user) {
 		r.user.Groups = append(slices.Clone(r.user.Groups), allAuthenticatedGrp)
 	}
 	f.tokenCache.Add(key, r, tokenCacheTTL)
 	return r.user, r.authenticated, nil
+}
+
+// addAuthenticatedGroup reports whether user should get the
+// system:authenticated group. It mirrors k8s.io/apiserver's
+// AuthenticatedGroupAdder: the user must not be system:anonymous, and the
+// groups system:authenticated or system:unauthenticated must not be present.
+func addAuthenticatedGroup(user authenticationv1.UserInfo) bool {
+	if user.Username == anonymousUser {
+		return false
+	}
+	return !slices.ContainsFunc(user.Groups, func(g string) bool {
+		return g == allAuthenticatedGrp || g == allUnauthenticated
+	})
 }
 
 // authorize checks spec through a SubjectAccessReview. Allowed results are

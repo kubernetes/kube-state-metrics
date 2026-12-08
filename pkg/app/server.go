@@ -331,6 +331,18 @@ func RunKubeStateMetrics(ctx context.Context, opts *options.Options) error {
 	storesCtx, stopStores := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopStores()
 
+	// Run OTLP Exporter. Its context derives from the stores' rather than
+	// ctx, so that it stops with the run group: returning on ctx would end
+	// the group early, cutting --shutdown-delay short.
+	if opts.EnableOTLPExport {
+		ctxOTLP, cancelOTLP := context.WithCancel(storesCtx)
+		g.Add(func() error {
+			return m.RunOTLPExport(ctxOTLP, ksmMetricsRegistry)
+		}, func(error) {
+			cancelOTLP()
+		})
+	}
+
 	tlsConfig := opts.TLSConfig
 
 	// A nil CRS config implies that we need to hold off on all CRS operations.

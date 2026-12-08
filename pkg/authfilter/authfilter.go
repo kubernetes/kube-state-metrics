@@ -54,6 +54,10 @@ const (
 	denyCacheTTL        = 30 * time.Second
 	cacheSize           = 8192
 	allAuthenticatedGrp = "system:authenticated"
+
+	// The maximum length of requester-controlled attributes to allow caching.
+	// It is k8s.io/apiserver's webhook authorizer limit.
+	maxControlledAttrCacheSize = 10000
 )
 
 // retryBackoff is k8s.io/apiserver's DefaultAuthWebhookRetryBackoff.
@@ -198,6 +202,8 @@ func (f *Filter) authenticate(ctx context.Context, token string) (authentication
 
 // authorize checks spec through a SubjectAccessReview. Allowed results are
 // cached for allowCacheTTL and all others for denyCacheTTL; errors are not.
+// Results for requests whose requester-controlled attributes are too large
+// are not cached either, see shouldCache.
 func (f *Filter) authorize(ctx context.Context, spec authorizationv1.SubjectAccessReviewSpec) (bool, string, error) {
 	b, err := json.Marshal(spec)
 	if err != nil {
@@ -224,13 +230,28 @@ func (f *Filter) authorize(ctx context.Context, spec authorizationv1.SubjectAcce
 		if status.Allowed {
 			ttl = allowCacheTTL
 		}
-		f.authCache.Add(key, status, ttl)
+		if shouldCache(spec) {
+			f.authCache.Add(key, status, ttl)
+		}
 	}
 
 	if status.Allowed && status.Denied {
 		return false, status.Reason, errors.New("subject access review returned both allow and deny response")
 	}
 	return status.Allowed, status.Reason, nil
+}
+
+// shouldCache determines whether it is safe to cache the given request
+// attributes. If the requester-controlled attributes are too large, this may be
+// a DoS attempt, so we skip the cache. It mirrors k8s.io/apiserver's webhook
+// authorizer: without it, any authenticated user could fill the cache with keys
+// of up to the 1 MiB header limit.
+func shouldCache(spec authorizationv1.SubjectAccessReviewSpec) bool {
+	var controlledAttrSize int64
+	if nra := spec.NonResourceAttributes; nra != nil {
+		controlledAttrSize = int64(len(nra.Verb)) + int64(len(nra.Path))
+	}
+	return controlledAttrSize < maxControlledAttrCacheSize
 }
 
 // withRetry calls fn until it succeeds, fails with an error that is not

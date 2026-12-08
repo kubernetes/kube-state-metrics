@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -40,9 +41,11 @@ import (
 const validToken = "valid-token"
 
 // fakeAPIServer answers TokenReviews and SubjectAccessReviews: validToken
-// belongs to user "scraper", and "scraper" may only get /metrics.
+// belongs to user "scraper", and "scraper" may only get /metrics and
+// allowedPaths.
 type fakeAPIServer struct {
 	tokenReviews, subjectAccessReviews int
+	allowedPaths                       []string
 	lastSAR                            authorizationv1.SubjectAccessReviewSpec
 	tokenReviewErrs                    []error
 	tokenReviewStatusError             string
@@ -78,7 +81,8 @@ func (s *fakeAPIServer) filter() *Filter {
 		review := action.(k8stesting.CreateAction).GetObject().(*authorizationv1.SubjectAccessReview).DeepCopy()
 		s.lastSAR = review.Spec
 		nra := review.Spec.NonResourceAttributes
-		review.Status.Allowed = review.Spec.User == "scraper" && nra != nil && nra.Path == "/metrics" && nra.Verb == "get"
+		review.Status.Allowed = review.Spec.User == "scraper" && nra != nil && nra.Verb == "get" &&
+			(nra.Path == "/metrics" || slices.Contains(s.allowedPaths, nra.Path))
 		return true, review, nil
 	})
 
@@ -163,6 +167,45 @@ func TestCaching(t *testing.T) {
 	}
 	if s.subjectAccessReviews != 2 {
 		t.Errorf("got %d SubjectAccessReviews, want 2 (one per path)", s.subjectAccessReviews)
+	}
+}
+
+// Results for requests whose path and verb reach maxControlledAttrCacheSize are
+// not cached, so a client cannot fill the cache with huge keys.
+func TestCachingOversizedRequests(t *testing.T) {
+	// The verb "get" counts towards the limit too.
+	justUnder := "/" + strings.Repeat("a", maxControlledAttrCacheSize-len("get")-2)
+	atLimit := "/" + strings.Repeat("a", maxControlledAttrCacheSize-len("get")-1)
+
+	tests := []struct {
+		name    string
+		path    string
+		allowed bool
+		want    int
+		wantSAR int
+	}{
+		{name: "allowed, just under the limit", path: justUnder, allowed: true, want: http.StatusOK, wantSAR: 1},
+		{name: "denied, just under the limit", path: justUnder, want: http.StatusForbidden, wantSAR: 1},
+		{name: "allowed, at the limit", path: atLimit, allowed: true, want: http.StatusOK, wantSAR: 3},
+		{name: "denied, at the limit", path: atLimit, want: http.StatusForbidden, wantSAR: 3},
+		{name: "denied, over the limit", path: atLimit + "a", want: http.StatusForbidden, wantSAR: 3},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &fakeAPIServer{}
+			if tc.allowed {
+				s.allowedPaths = []string{tc.path}
+			}
+			h := s.filter().Wrap(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+			for range 3 {
+				if got := serve(t, h, http.MethodGet, tc.path, "Bearer "+validToken).Code; got != tc.want {
+					t.Errorf("got status %d, want %d", got, tc.want)
+				}
+			}
+			if s.subjectAccessReviews != tc.wantSAR {
+				t.Errorf("got %d SubjectAccessReviews, want %d", s.subjectAccessReviews, tc.wantSAR)
+			}
+		})
 	}
 }
 

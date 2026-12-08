@@ -116,13 +116,16 @@ jobs:
         cache: false # see the caching note above `jobs`
       id: go
 
+    # Exact key only, no restore-keys: on a miss this job starts from an empty
+    # module cache, so the entry it saves holds just the modules the current
+    # go.sum needs. Falling back to an older entry would carry its stale module
+    # versions into the new one, and the entry would grow with every update.
     - name: Restore Go modules
       id: gomod
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/go/pkg/mod
         key: gomod-${{ runner.os }}-${{ hashFiles('go.sum', '.go-version') }}
-        restore-keys: gomod-${{ runner.os }}-
 
     - name: Validate go modules
       run: |

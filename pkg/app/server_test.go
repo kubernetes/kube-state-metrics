@@ -55,6 +55,7 @@ import (
 
 	"k8s.io/kube-state-metrics/v2/internal/store"
 	"k8s.io/kube-state-metrics/v2/pkg/allowdenylist"
+	"k8s.io/kube-state-metrics/v2/pkg/authfilter"
 	"k8s.io/kube-state-metrics/v2/pkg/customresource"
 	"k8s.io/kube-state-metrics/v2/pkg/customresourcestate"
 	"k8s.io/kube-state-metrics/v2/pkg/metric"
@@ -468,13 +469,16 @@ func TestPprofRouting(t *testing.T) {
 	fakeConfig := &rest.Config{Host: "https://fake-server:443"}
 
 	for _, authEnabled := range []bool{false, true} {
-		var cfg *rest.Config
+		var filter *authfilter.Filter
 		if authEnabled {
-			cfg = fakeConfig
+			filter = newAuthFilter(fakeConfig)
+			if filter == nil {
+				t.Fatal("expected auth filter to be built from fake config")
+			}
 		}
 
 		reg := prometheus.NewRegistry()
-		telemetryMux := buildTelemetryServer(reg, authEnabled, cfg)
+		telemetryMux := buildTelemetryServer(reg, authEnabled, filter)
 		for _, path := range pprofPaths {
 			req := httptest.NewRequest("GET", "http://localhost:8081"+path, nil)
 			_, pattern := telemetryMux.Handler(req)
@@ -489,7 +493,7 @@ func TestPprofRouting(t *testing.T) {
 			prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "test_duration_seconds", Help: "helpless"}, []string{"method"}),
 			fake.NewSimpleClientset(),
 			authEnabled,
-			cfg,
+			filter,
 		)
 		for _, path := range pprofPaths {
 			req := httptest.NewRequest("GET", "http://localhost:8080"+path, nil)
@@ -497,6 +501,53 @@ func TestPprofRouting(t *testing.T) {
 			if _, ok := pprofPatterns[pattern]; ok {
 				t.Errorf("authFilter=%v: expected pprof path %s to be unregistered on metrics server, matched pattern %q", authEnabled, path, pattern)
 			}
+		}
+	}
+}
+
+// TestAuthFilterUnavailable checks that when the auth filter is enabled but
+// cannot be built, both metrics endpoints answer 503 and pprof is not exposed.
+func TestAuthFilterUnavailable(t *testing.T) {
+	t.Parallel()
+
+	// A missing CA file makes building the filter's HTTP client fail.
+	brokenConfig := &rest.Config{
+		Host:            "https://fake-server:443",
+		TLSClientConfig: rest.TLSClientConfig{CAFile: filepath.Join(t.TempDir(), "missing-ca.crt")},
+	}
+	filter := newAuthFilter(brokenConfig)
+	if filter != nil {
+		t.Fatal("expected auth filter construction to fail")
+	}
+
+	telemetryMux := buildTelemetryServer(prometheus.NewRegistry(), true, filter)
+	opts := options.NewOptions()
+	metricsMux := buildMetricsServer(
+		metricshandler.New(opts, fake.NewSimpleClientset(), nil, false),
+		prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "test_duration_seconds", Help: "helpless"}, []string{"method"}),
+		fake.NewSimpleClientset(),
+		true,
+		filter,
+	)
+
+	for name, mux := range map[string]*http.ServeMux{"telemetry": telemetryMux, "metrics": metricsMux} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("GET", "http://localhost"+metricsPath, nil))
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Errorf("%s server: expected status %d for %s, got %d", name, http.StatusServiceUnavailable, metricsPath, rec.Code)
+		}
+	}
+
+	for _, path := range []string{
+		"/debug/pprof/",
+		"/debug/pprof/cmdline",
+		"/debug/pprof/profile",
+		"/debug/pprof/symbol",
+		"/debug/pprof/trace",
+	} {
+		req := httptest.NewRequest("GET", "http://localhost:8081"+path, nil)
+		if _, pattern := telemetryMux.Handler(req); strings.HasPrefix(pattern, "/debug/pprof/") {
+			t.Errorf("expected pprof path %s to be unregistered on telemetry server, matched pattern %q", path, pattern)
 		}
 	}
 }

@@ -199,7 +199,8 @@ function test_otlp() {
     function wait_for_prometheus() {
         echo "Waiting for Prometheus to be queryable..."
         for i in {1..60}; do
-            if curl -s "http://localhost:9090/-/ready" 2>/dev/null | grep -q "Ready"; then
+            READY=$(curl -s "http://localhost:9090/-/ready" 2>/dev/null || true)
+            if grep -q "Ready" <<<"${READY}"; then
                 echo "Prometheus is ready"
                 return 0
             fi
@@ -237,7 +238,7 @@ function test_otlp() {
     for i in {1..30}; do
         RESULT=$(curl -s -g 'http://localhost:9090/api/v1/query?query=kube_pod_info' || true)
         # An empty vector serialises as "result":[], so require a populated one.
-        if echo "${RESULT}" | grep -q '"__name__":"kube_pod_info"'; then
+        if grep -q '"__name__":"kube_pod_info"' <<<"${RESULT}"; then
             echo "kube_pod_info arrived in Prometheus"
             FOUND=true
             break
@@ -255,7 +256,7 @@ function test_otlp() {
     # The exporter's resource attributes must survive the conversion: Prometheus
     # derives the job label from service.name, so this fails if the resource is
     # empty or unnamed.
-    if ! echo "${RESULT}" | grep -q '"job":"kube-state-metrics"'; then
+    if ! grep -q '"job":"kube-state-metrics"' <<<"${RESULT}"; then
         echo "Expected job=\"kube-state-metrics\" derived from the OTLP resource, got:"
         echo "${RESULT}"
         kubectl logs deployment/kube-state-metrics -n kube-system
@@ -271,7 +272,7 @@ function test_otlp() {
     # serves /api/v1/metadata for scrape targets, so metadata ingested over OTLP
     # is not queryable here.
     TARGET_INFO=$(curl -s -g 'http://localhost:9090/api/v1/query?query=target_info' || true)
-    if ! echo "${TARGET_INFO}" | grep -q '"service_version"'; then
+    if ! grep -q '"service_version"' <<<"${TARGET_INFO}"; then
         echo "Expected target_info to carry the OTLP resource attributes, got: ${TARGET_INFO}"
         kubectl logs deployment/kube-state-metrics -n kube-system
         exit 1

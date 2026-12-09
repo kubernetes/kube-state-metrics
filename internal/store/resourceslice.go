@@ -117,7 +117,7 @@ func resourceSliceMetricFamilies(allowAnnotationsList, allowLabelsList []string)
 			}),
 		),
 		*generator.NewFamilyGeneratorWithStability(
-			"kube_resourceslice_pool_resource_slice_count",
+			"kube_resourceslice_pool_resource_slices",
 			"The total number of resource slices in the pool at this generation.",
 			metric.Gauge,
 			basemetrics.ALPHA,

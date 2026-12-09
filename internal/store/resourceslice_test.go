@@ -38,8 +38,8 @@ func TestResourceSliceStore(t *testing.T) {
 		# TYPE kube_resourceslice_devices gauge
 		# HELP kube_resourceslice_pool_generation The generation of the pool this resource slice belongs to. Slices with a lower generation than the highest one in their pool are outdated.
 		# TYPE kube_resourceslice_pool_generation gauge
-		# HELP kube_resourceslice_pool_resource_slice_count The total number of resource slices in the pool at this generation.
-		# TYPE kube_resourceslice_pool_resource_slice_count gauge
+		# HELP kube_resourceslice_pool_resource_slices The total number of resource slices in the pool at this generation.
+		# TYPE kube_resourceslice_pool_resource_slices gauge
 	`
 
 	cases := []generateMetricsTestCase{
@@ -72,14 +72,14 @@ func TestResourceSliceStore(t *testing.T) {
 				kube_resourceslice_info{driver="driver-1",node="node-1",node_selection="node_name",pool="pool-1",resourceslice="slice-1"} 1
 				kube_resourceslice_devices{driver="driver-1",node="node-1",pool="pool-1",resourceslice="slice-1"} 2
 				kube_resourceslice_pool_generation{driver="driver-1",pool="pool-1",resourceslice="slice-1"} 3
-				kube_resourceslice_pool_resource_slice_count{driver="driver-1",pool="pool-1",resourceslice="slice-1"} 2
+				kube_resourceslice_pool_resource_slices{driver="driver-1",pool="pool-1",resourceslice="slice-1"} 2
 			`,
 			MetricNames: []string{
 				"kube_resourceslice_created",
 				"kube_resourceslice_info",
 				"kube_resourceslice_devices",
 				"kube_resourceslice_pool_generation",
-				"kube_resourceslice_pool_resource_slice_count",
+				"kube_resourceslice_pool_resource_slices",
 			},
 		},
 		{

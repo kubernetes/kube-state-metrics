@@ -282,6 +282,7 @@ func TestDefaultCollectorMetricsAvailable(t *testing.T) {
 	nonDefaultResources := map[string]bool{
 		"clusterrole":           true,
 		"clusterrolebinding":    true,
+		"clustertrustbundle":    true,
 		"endpoint":              true,
 		"ingressclass":          true,
 		"role":                  true,

@@ -112,6 +112,7 @@
         apiGroups: ['certificates.k8s.io'],
         resources: [
           'certificatesigningrequests',
+          'clustertrustbundles',
         ],
         verbs: ['list', 'watch'],
       },

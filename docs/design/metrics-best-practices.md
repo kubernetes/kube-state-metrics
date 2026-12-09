@@ -60,6 +60,21 @@ If an object contains a substructure that links multiple properties together (e.
 
 Some Kubernetes objects have optional fields. In case there is an optional value, the label should still be exposed, ideally as an empty string.
 
+### Label names
+
+Label names are lowercase and separate words with an underscore, like `host_ip` or `reclaim_policy`.
+
+* The label for the object itself is its kind in lowercase, written as one word: `persistentvolumeclaim`, `horizontalpodautoscaler`. Namespaced objects also carry `namespace`.
+* A reference to another object of a fixed kind uses that kind's label, without a `_name` suffix: `node`, `storageclass`, `persistentvolumeclaim`. The same label name lets users join metrics of both objects, for example `kube_pod_info{node}` with `kube_node_info{node}`. This applies when the referenced object is cluster-scoped or in the same namespace as the object, and no other label describes it; otherwise use the grouped form below.
+* Any other single property is named after its API field, split into words: `host_ip` for `status.hostIP`, `reclaim_policy` for `spec.reclaimPolicy`. The name of an item in a list is labeled with the list name in the singular: `container`, `volume`.
+* When an object references several objects of the same kind, only one of them can use the kind's label. The others are named after their field, for example `node` for `spec.nodeName`, while `status.nominatedNodeName` would be labeled `nominated_node`.
+* When several labels describe the same thing, they share a prefix and its name is `<prefix>_name`. The prefix comes from the API field, written as one word: `owner_kind`, `owner_name` and `owner_is_controller` for `ownerReferences`, `port_name`, `port_number` and `port_protocol` for `ports`, or `service_name` and `service_port` for the Service an Ingress path routes to. A reference whose kind is not fixed takes this form, with a `<prefix>_kind` label next to it.
+* A reference to an object in another namespace also takes this form, with a `<prefix>_namespace` label, as `namespace` already holds the namespace of the object itself: `service_name` and `service_namespace`, or `targetref_name` and `targetref_namespace`.
+* Other terms from the Kubernetes API are split into words: `api_group`, `api_version`. Kinds stay one word, and so does an API field name used as a prefix, like `roleref`, `targetref` and `scaletargetref`: `resource_api_group`, `scaletargetref_api_version`.
+* Labels that Prometheus attaches to every series, `job` and `instance`, are not used: by default Prometheus renames them to `exported_job` and `exported_instance`, and with `honor_labels: true` they would replace the labels of the scrape target. Where the rules above give one of them, the label is `<kind>_name`, like `job_name` for Jobs.
+
+These rules apply to new labels. Some existing metrics predate them and keep their label names, because renaming a label breaks users' queries. For example, `kube_pod_runtimeclass_name_info` has a `runtimeclass_name` label where the rules give `runtimeclass`, and `kube_pod_resourceclaim_info` has a `claim_name` label.
+
 ### Timestamps
 
 Timestamps like creation time or modification time should be exposed as a value. The metric should end with `_timestamp_seconds`. The date value is represented in [UNIX epoch seconds](https://en.wikipedia.org/wiki/Unix_time).

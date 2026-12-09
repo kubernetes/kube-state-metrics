@@ -133,6 +133,26 @@ func TestWatchFileConfigMapUpdate(t *testing.T) {
 	expectEvent(t, events)
 }
 
+// TestWatchFileRecreate checks that the watch survives the removal of the
+// file, so a file created again at the same path is seen.
+func TestWatchFileRecreate(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(file, []byte("a: 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	events := startWatch(t, file)
+
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	expectNoEvent(t, events)
+
+	if err := os.WriteFile(file, []byte("a: 2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	expectEvent(t, events)
+}
+
 func TestWatchFileStop(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(path, []byte("a: 1\n"), 0o600); err != nil {

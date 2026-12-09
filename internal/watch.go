@@ -34,11 +34,12 @@ func readYAMLFile(path string) error {
 	return yaml.Unmarshal(b, &map[string]any{})
 }
 
-// watchFile calls onChange whenever the file at path changes, until the file
-// is removed or the returned stop function is called. It watches the parent
-// directory rather than the file itself, so it also sees atomic saves and
-// Kubernetes ConfigMap updates, which swap the ..data symlink instead of
-// writing to the file. onChmod, if set, is called on permission changes of
+// watchFile calls onChange whenever the file at path changes, until the
+// returned stop function is called. It watches the parent directory rather
+// than the file itself, so it also sees atomic saves and Kubernetes ConfigMap
+// updates, which swap the ..data symlink instead of writing to the file. It
+// keeps watching after the file is removed, so a file created again at path
+// is seen: a rejected options file can be deleted and replaced by a fixed one. onChmod, if set, is called on permission changes of
 // the file at path itself. When path is a symlink, a chmod of the file it
 // points to is not seen if that file is in another directory, as with the
 // ..data directory of a ConfigMap mount; Kubernetes changes the mode of a
@@ -70,8 +71,6 @@ func watchFile(path string, onChange, onChmod func(fsnotify.Event)) (stop func()
 					(currentFile != "" && currentFile != realFile):
 					realFile = currentFile
 					onChange(event)
-				case isFile && event.Has(fsnotify.Remove):
-					return
 				case isFile && event.Has(fsnotify.Chmod) && onChmod != nil:
 					onChmod(event)
 				}

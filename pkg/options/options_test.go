@@ -18,15 +18,17 @@ package options
 
 import (
 	"io"
+	"maps"
 	"math"
 	"os"
 	"reflect"
+	"regexp"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/spf13/cobra"
-
-	yaml "sigs.k8s.io/yaml/goyaml.v3"
 )
 
 func TestOptionsParse(t *testing.T) {
@@ -117,33 +119,113 @@ func TestValidateRunsBeforeRun(t *testing.T) {
 	}
 }
 
-func TestCustomResourceConfigFileDeprecatedAlias(t *testing.T) {
-	t.Run("deprecated key populates alias field", func(t *testing.T) {
-		opts := NewOptions()
-		if err := yaml.Unmarshal([]byte("custom_resource_config_file: /etc/ksm/crs.yaml\n"), opts); err != nil {
-			t.Fatalf("unmarshal: %v", err)
-		}
-		if opts.CustomResourceConfigFileDeprecated != "/etc/ksm/crs.yaml" {
-			t.Fatalf("expected deprecated alias to be set, got %q", opts.CustomResourceConfigFileDeprecated)
-		}
-		if opts.CustomResourceConfigFile != "" {
-			t.Fatalf("expected canonical field to remain empty pre-merge, got %q", opts.CustomResourceConfigFile)
-		}
-	})
+func TestUnmarshalConfigFile(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		config  string
+		wantErr bool
+	}{
+		{name: "known keys", config: "custom_resource_state_config_file: /etc/ksm/crs.yaml\nport: 9090\n"},
+		{name: "empty file", config: ""},
+		{name: "removed key", config: "custom_resource_config_file: /etc/ksm/crs.yaml\n", wantErr: true},
+		{name: "misspelled key", config: "prot: 9090\n", wantErr: true},
+		{name: "command line only key", config: "config: /etc/ksm/other.yaml\n", wantErr: true},
+		{name: "help key", config: "help: true\n", wantErr: true},
+		{name: "continue without config key", config: "continue_without_config: true\n", wantErr: true},
+		{name: "invalid yaml", config: "port: [\n", wantErr: true},
+		{name: "leading document marker", config: "---\nport: 9090\n"},
+		{name: "trailing empty document", config: "port: 9090\n---\n"},
+		{name: "removed key in a second document", config: "port: 9090\n---\ncustom_resource_config_file: /etc/ksm/crs.yaml\n", wantErr: true},
+		{name: "invalid yaml in a second document", config: "port: 9090\n---\nport: [\n", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := NewOptions()
+			if err := UnmarshalConfigFile([]byte(tc.config), opts); (err != nil) != tc.wantErr {
+				t.Fatalf("UnmarshalConfigFile() error = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
 
-	t.Run("canonical key takes precedence when both are set", func(t *testing.T) {
-		opts := NewOptions()
-		yamlIn := "custom_resource_config_file: /old.yaml\ncustom_resource_state_config_file: /new.yaml\n"
-		if err := yaml.Unmarshal([]byte(yamlIn), opts); err != nil {
-			t.Fatalf("unmarshal: %v", err)
+	opts := NewOptions()
+	if err := UnmarshalConfigFile([]byte("custom_resource_state_config_file: /etc/ksm/crs.yaml\nport: 9090\n"), opts); err != nil {
+		t.Fatal(err)
+	}
+	if opts.CustomResourceConfigFile != "/etc/ksm/crs.yaml" || opts.Port != 9090 {
+		t.Fatalf("expected the config values to be applied, got crs=%q port=%d", opts.CustomResourceConfigFile, opts.Port)
+	}
+
+	// A set in the file replaces the command line one; sets it leaves out
+	// keep theirs.
+	opts = NewOptions()
+	opts.Resources = ResourceSet{"configmaps": {}}
+	opts.MetricDenylist = MetricSet{"kube_pod_info": {}}
+	if err := UnmarshalConfigFile([]byte("resources: {pods: {}}\nmetric_allowlist: {kube_pod_labels: {}}\n"), opts); err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(opts.Resources, ResourceSet{"pods": {}}) {
+		t.Errorf("expected the file's resources to replace the command line ones, got %v", opts.Resources)
+	}
+	if !maps.Equal(opts.MetricAllowlist, MetricSet{"kube_pod_labels": {}}) {
+		t.Errorf("expected the file's metric allowlist, got %v", opts.MetricAllowlist)
+	}
+	if !maps.Equal(opts.MetricDenylist, MetricSet{"kube_pod_info": {}}) {
+		t.Errorf("expected the command line metric denylist to be kept, got %v", opts.MetricDenylist)
+	}
+
+	// A rejected file leaves the options as they were, although the decoder
+	// goes on past the value of the wrong type.
+	opts = NewOptions()
+	if err := UnmarshalConfigFile([]byte("port: abc\nnamespaces: [x]\n"), opts); err == nil {
+		t.Fatal("expected a value of the wrong type to be rejected")
+	}
+	if len(opts.Namespaces) != 0 || opts.Port != NewOptions().Port {
+		t.Fatalf("expected a rejected file to leave the options unchanged, got namespaces=%v port=%d", opts.Namespaces, opts.Port)
+	}
+
+	// The removed key's error names its replacement.
+	err := UnmarshalConfigFile([]byte("custom_resource_config_file: /etc/ksm/crs.yaml\n"), NewOptions())
+	if err == nil || !strings.Contains(err.Error(), "use custom_resource_state_config_file instead") {
+		t.Fatalf("expected the error for the removed key to name its replacement, got %v", err)
+	}
+}
+
+// TestConfigFileKeysDocumented checks that the options config file keys listed
+// in the CLI arguments docs are exactly the keys UnmarshalConfigFile accepts,
+// so the list stays complete as options are added or removed.
+func TestConfigFileKeysDocumented(t *testing.T) {
+	var accepted []string
+	typ := reflect.TypeFor[Options]()
+	for i := range typ.NumField() {
+		field := typ.Field(i)
+		tag, ok := field.Tag.Lookup("yaml")
+		if !ok {
+			// The decoder accepts an exported field without a tag under its
+			// lowercased name, which the docs would then miss.
+			if field.IsExported() {
+				t.Errorf("exported field %s has no yaml tag, so the options config file accepts it as %q", field.Name, strings.ToLower(field.Name))
+			}
+			continue
 		}
-		if opts.CustomResourceConfigFile != "/new.yaml" {
-			t.Fatalf("expected canonical field to win, got %q", opts.CustomResourceConfigFile)
+		if tag == "-" {
+			continue
 		}
-		if opts.CustomResourceConfigFileDeprecated != "/old.yaml" {
-			t.Fatalf("expected deprecated field to retain its value, got %q", opts.CustomResourceConfigFileDeprecated)
-		}
-	})
+		accepted = append(accepted, strings.Split(tag, ",")[0])
+	}
+
+	doc, err := os.ReadFile("../../docs/developer/cli-arguments.md.tpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var documented []string
+	for _, m := range regexp.MustCompile("(?m)^\\| `([^`]+)` \\| `--").FindAllStringSubmatch(string(doc), -1) {
+		documented = append(documented, m[1])
+	}
+
+	slices.Sort(accepted)
+	slices.Sort(documented)
+	if !slices.Equal(accepted, documented) {
+		t.Errorf("documented options config file keys do not match the accepted keys:\naccepted:   %v\ndocumented: %v", accepted, documented)
+	}
 }
 
 func TestValidate(t *testing.T) {

@@ -54,7 +54,7 @@ func TestReadYAMLFile(t *testing.T) {
 func startWatch(t *testing.T, path string) <-chan fsnotify.Event {
 	t.Helper()
 	events := make(chan fsnotify.Event, 16)
-	stop, err := watchFile(path, func(e fsnotify.Event) { events <- e })
+	stop, err := watchFile(path, func(e fsnotify.Event) { events <- e }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,13 +133,33 @@ func TestWatchFileConfigMapUpdate(t *testing.T) {
 	expectEvent(t, events)
 }
 
+// TestWatchFileRecreate checks that the watch survives the removal of the
+// file, so a file created again at the same path is seen.
+func TestWatchFileRecreate(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(file, []byte("a: 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	events := startWatch(t, file)
+
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	expectNoEvent(t, events)
+
+	if err := os.WriteFile(file, []byte("a: 2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	expectEvent(t, events)
+}
+
 func TestWatchFileStop(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(path, []byte("a: 1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	events := make(chan fsnotify.Event, 16)
-	stop, err := watchFile(path, func(e fsnotify.Event) { events <- e })
+	stop, err := watchFile(path, func(e fsnotify.Event) { events <- e }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,4 +171,24 @@ func TestWatchFileStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectNoEvent(t, events)
+}
+
+func TestWatchFileChmod(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(file, []byte("a: 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	changes := make(chan fsnotify.Event, 16)
+	chmods := make(chan fsnotify.Event, 16)
+	stop, err := watchFile(file, func(e fsnotify.Event) { changes <- e }, func(e fsnotify.Event) { chmods <- e })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stop)
+
+	if err := os.Chmod(file, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	expectEvent(t, chmods)
+	expectNoEvent(t, changes)
 }

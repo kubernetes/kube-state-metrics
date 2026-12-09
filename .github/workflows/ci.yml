@@ -16,12 +16,26 @@ on:
 permissions:
   contents: read
 
+# Superseded runs on a pull request are pointless work; the org runner pool is
+# shared, so cancel them. Every other run gets a group of its own (keyed on the
+# run id): a shared group would still let a newer push replace a pending one,
+# and pushes to main/release branches and tags must each get their own run, as
+# that is the record for that commit.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   E2E_SETUP_KIND: yes
   E2E_SETUP_KUBECTL: yes
   SUDO: sudo
   GOLANGCI_LINT_VERSION: "v2.15.0"
 
+# setup-go's own caching is off in every job below: its single key makes all
+# jobs race for one entry. The Go module and per-job build caches are handled
+# by .github/actions/go-cache-restore and go-cache-save instead; see the note
+# in go-cache-restore. ci-validate-go-modules alone saves the module cache, from
+# pushes to main.
 jobs:
   ci-go-lint:
     name: ci-go-lint
@@ -34,7 +48,15 @@ jobs:
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version-file: '.go-version'
+        cache: false # see the caching note above `jobs`
       id: go
+
+    - name: Restore Go caches
+      id: gocache
+      uses: ./.github/actions/go-cache-restore
+      with:
+        name: lint
+        extra-path: ~/.cache/golangci-lint
 
     - name: Lint
       run: |
@@ -53,6 +75,12 @@ jobs:
         rm -rf "${tarball}" "golangci-lint-${version}-linux-amd64" checksums.txt
         make lint
 
+    - name: Save Go build output
+      uses: ./.github/actions/go-cache-save
+      with:
+        key: ${{ steps.gocache.outputs.save-key }}
+        extra-path: ~/.cache/golangci-lint
+
   ci-validate-manifests:
     name: ci-validate-manifests
     runs-on: ubuntu-latest
@@ -64,7 +92,11 @@ jobs:
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version-file: '.go-version'
+        cache: false # see the caching note above `jobs`
       id: go
+
+    - name: Restore Go modules
+      uses: ./.github/actions/go-cache-restore
 
     - name: Validate generated manifests
       run: |
@@ -81,11 +113,33 @@ jobs:
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version-file: '.go-version'
+        cache: false # see the caching note above `jobs`
       id: go
+
+    # Exact key only, no restore-keys: on a miss this job starts from an empty
+    # module cache, so the entry it saves holds just the modules the current
+    # go.sum needs. Falling back to an older entry would carry its stale module
+    # versions into the new one, and the entry would grow with every update.
+    - name: Restore Go modules
+      id: gomod
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/go/pkg/mod
+        key: gomod-${{ runner.os }}-${{ hashFiles('go.sum', '.go-version') }}
 
     - name: Validate go modules
       run: |
         make validate-modules
+
+    # Like the build cache, saved from pushes to main only: every PR that
+    # changes go.sum, such as a dependency update, would otherwise save an
+    # entry of its own and use up the cache quota.
+    - name: Save Go modules
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.gomod.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/go/pkg/mod
+        key: ${{ steps.gomod.outputs.cache-primary-key }}
 
   ci-validate-docs:
     name: ci-validate-docs
@@ -98,11 +152,23 @@ jobs:
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version-file: '.go-version'
+        cache: false # see the caching note above `jobs`
       id: go
+
+    - name: Restore Go caches
+      id: gocache
+      uses: ./.github/actions/go-cache-restore
+      with:
+        name: docs
 
     - name: Check that all metrics are documented and templates have no delta
       run: |
         make doccheck
+
+    - name: Save Go build output
+      uses: ./.github/actions/go-cache-save
+      with:
+        key: ${{ steps.gocache.outputs.save-key }}
 
   ci-verify-stable-metrics:
     name: ci-verify-stable-metrics
@@ -115,11 +181,23 @@ jobs:
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version-file: '.go-version'
+        cache: false # see the caching note above `jobs`
       id: go
+
+    - name: Restore Go caches
+      id: gocache
+      uses: ./.github/actions/go-cache-restore
+      with:
+        name: stable-metrics
 
     - name: Verify stable metrics golden list
       run: |
         make verify-stable-metrics
+
+    - name: Save Go build output
+      uses: ./.github/actions/go-cache-save
+      with:
+        key: ${{ steps.gocache.outputs.save-key }}
 
   ci-unit-tests:
     name: ci-unit-tests
@@ -132,11 +210,23 @@ jobs:
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version-file: '.go-version'
+        cache: false # see the caching note above `jobs`
       id: go
+
+    - name: Restore Go caches
+      id: gocache
+      uses: ./.github/actions/go-cache-restore
+      with:
+        name: unit
 
     - name: Unit tests
       run: |
         make test-unit
+
+    - name: Save Go build output
+      uses: ./.github/actions/go-cache-save
+      with:
+        key: ${{ steps.gocache.outputs.save-key }}
 
   ci-rule-tests:
     name: ci-rule-tests
@@ -164,7 +254,14 @@ jobs:
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version-file: '.go-version'
+        cache: false # see the caching note above `jobs`
       id: go
+
+    - name: Restore Go caches
+      id: gocache
+      uses: ./.github/actions/go-cache-restore
+      with:
+        name: benchmark-main
 
     - name: Benchmark tests
       run: |
@@ -181,6 +278,11 @@ jobs:
         Refer to <a href="https://pkg.go.dev/golang.org/x/perf/cmd/benchstat">benchstat's documentation</a> for more help.
         EOL
 
+    - name: Save Go build output
+      uses: ./.github/actions/go-cache-save
+      with:
+        key: ${{ steps.gocache.outputs.save-key }}
+
   ci-benchmark-tests-release:
     name: ci-benchmark-tests-releasebranch
     runs-on: ubuntu-latest
@@ -195,7 +297,14 @@ jobs:
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version-file: '.go-version'
+        cache: false # see the caching note above `jobs`
       id: go
+
+    - name: Restore Go caches
+      id: gocache
+      uses: ./.github/actions/go-cache-restore
+      with:
+        name: benchmark-release
 
     - name: Benchmark tests
       run: |
@@ -212,6 +321,11 @@ jobs:
         Refer to <a href="https://pkg.go.dev/golang.org/x/perf/cmd/benchstat">benchstat's documentation</a> for more help.
         EOL
 
+    - name: Save Go build output
+      uses: ./.github/actions/go-cache-save
+      with:
+        key: ${{ steps.gocache.outputs.save-key }}
+
   ci-build-kube-state-metrics:
     name: ci-build-kube-state-metrics
     runs-on: ubuntu-latest
@@ -223,11 +337,23 @@ jobs:
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version-file: '.go-version'
+        cache: false # see the caching note above `jobs`
       id: go
+
+    - name: Restore Go caches
+      id: gocache
+      uses: ./.github/actions/go-cache-restore
+      with:
+        name: build
 
     - name: Build
       run: |
         make build
+
+    - name: Save Go build output
+      uses: ./.github/actions/go-cache-save
+      with:
+        key: ${{ steps.gocache.outputs.save-key }}
 
   ci-e2e-tests:
     name: ci-e2e-tests
@@ -240,8 +366,20 @@ jobs:
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version-file: '.go-version'
+        cache: false # see the caching note above `jobs`
       id: go
+
+    - name: Restore Go caches
+      id: gocache
+      uses: ./.github/actions/go-cache-restore
+      with:
+        name: e2e
 
     - name: End-to-end tests
       run: |
         make e2e
+
+    - name: Save Go build output
+      uses: ./.github/actions/go-cache-save
+      with:
+        key: ${{ steps.gocache.outputs.save-key }}

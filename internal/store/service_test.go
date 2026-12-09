@@ -22,6 +22,7 @@ import (
 
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	generator "k8s.io/kube-state-metrics/v2/pkg/metric_generator"
 )
@@ -267,6 +268,63 @@ func TestServiceStore(t *testing.T) {
 			`,
 			MetricNames: []string{
 				"kube_service_deletion_timestamp",
+			},
+		},
+		{
+			Obj: &v1.Service{
+				Name:              "test-service10",
+				CreationTimestamp: metav1.Time{Time: time.Unix(1500000000, 0)},
+				Namespace:         "default",
+				UID:               "uid10",
+				Spec: v1.ServiceSpec{
+					Type: v1.ServiceTypeLoadBalancer,
+					ExternalIPs: []string{
+						"1.2.3.14",
+						"1.2.3.15",
+						"1.2.3.14",
+					},
+				},
+				Status: v1.ServiceStatus{
+					LoadBalancer: v1.LoadBalancerStatus{
+						Ingress: []v1.LoadBalancerIngress{
+							{
+								IP:     "1.2.3.16",
+								IPMode: ptr.To(v1.LoadBalancerIPModeVIP),
+								Ports:  []v1.PortStatus{{Port: 80, Protocol: v1.ProtocolTCP}},
+							},
+							{
+								IP:     "1.2.3.16",
+								IPMode: ptr.To(v1.LoadBalancerIPModeProxy),
+								Ports:  []v1.PortStatus{{Port: 443, Protocol: v1.ProtocolTCP}},
+							},
+							{
+								IP:       "1.2.3.16",
+								Hostname: "www.example.com",
+							},
+							{
+								Hostname: "www.example.com",
+							},
+							{
+								Hostname: "www.example.com",
+							},
+						},
+					},
+				},
+			},
+			Want: `
+				# HELP kube_service_spec_external_ip [STABLE] Service external ips. One series for each ip
+				# TYPE kube_service_spec_external_ip gauge
+				# HELP kube_service_status_load_balancer_ingress [STABLE] Service load balancer ingress status
+				# TYPE kube_service_status_load_balancer_ingress gauge
+				kube_service_spec_external_ip{external_ip="1.2.3.14",namespace="default",service="test-service10",uid="uid10"} 1
+				kube_service_spec_external_ip{external_ip="1.2.3.15",namespace="default",service="test-service10",uid="uid10"} 1
+				kube_service_status_load_balancer_ingress{hostname="",ip="1.2.3.16",namespace="default",service="test-service10",uid="uid10"} 1
+				kube_service_status_load_balancer_ingress{hostname="www.example.com",ip="1.2.3.16",namespace="default",service="test-service10",uid="uid10"} 1
+				kube_service_status_load_balancer_ingress{hostname="www.example.com",ip="",namespace="default",service="test-service10",uid="uid10"} 1
+			`,
+			MetricNames: []string{
+				"kube_service_spec_external_ip",
+				"kube_service_status_load_balancer_ingress",
 			},
 		},
 	}

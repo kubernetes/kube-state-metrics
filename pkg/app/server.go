@@ -135,16 +135,24 @@ func RunKubeStateMetricsWrapper(ctx context.Context, opts *options.Options, runO
 	return err
 }
 
-func registerApiextensionsClient(storeBuilder *store.Builder, opts *options.Options, resources []string) error {
+// setKubeClients creates the core clientset and, when the
+// customresourcedefinitions store is enabled, the apiextensions clientset.
+func setKubeClients(ctx context.Context, storeBuilder *store.Builder, opts *options.Options, resources []string) (kubernetes.Interface, error) {
+	kubeClient, err := util.CreateKubeClientWithContext(ctx, opts.Apiserver, opts.Kubeconfig)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create client: %w", err)
+	}
+	storeBuilder.WithKubeClient(kubeClient)
+
 	if !slices.Contains(resources, "customresourcedefinitions") {
-		return nil
+		return kubeClient, nil
 	}
 	apiextensionsClient, err := util.CreateApiextensionsClient(opts.Apiserver, opts.Kubeconfig)
 	if err != nil {
-		return fmt.Errorf("failed to create apiextensions client: %w", err)
+		return nil, fmt.Errorf("failed to create apiextensions client: %w", err)
 	}
 	storeBuilder.WithApiextensionsClient(apiextensionsClient)
-	return nil
+	return kubeClient, nil
 }
 
 // RunKubeStateMetrics will build and run the kube-state-metrics.
@@ -371,13 +379,8 @@ func runKubeStateMetrics(ctx context.Context, opts *options.Options, c runConfig
 	proc.StartReaper()
 
 	storeBuilder.WithUtilOptions(opts)
-	kubeClient, err := util.CreateKubeClientWithContext(ctx, opts.Apiserver, opts.Kubeconfig)
+	kubeClient, err := setKubeClients(ctx, storeBuilder, opts, resources)
 	if err != nil {
-		return fmt.Errorf("failed to create client: %w", err)
-	}
-	storeBuilder.WithKubeClient(kubeClient)
-
-	if err := registerApiextensionsClient(storeBuilder, opts, resources); err != nil {
 		return err
 	}
 

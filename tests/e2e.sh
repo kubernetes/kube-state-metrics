@@ -281,6 +281,9 @@ go test -race -v ./tests/e2e/hot-reload-kubeconfig_test.go
 echo "running CRD UpdateFunc handler tests..."
 go test -race -v ./tests/e2e/crd_informer_updatefunc_test.go
 
+echo "running customresourcedefinition metrics tests..."
+go test -race -v ./tests/e2e/customresourcedefinition_test.go
+
 output_logs=$(kubectl --namespace=kube-system logs deployment/kube-state-metrics kube-state-metrics)
 if echo "${output_logs}" | grep "^${klog_err}"; then
     echo ""

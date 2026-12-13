@@ -41,7 +41,7 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
-	apiextensionsclientset "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
+	apiextensionsv1client "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset/typed/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	clientset "k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
@@ -67,11 +67,14 @@ const ResourceDiscoveryInterval = 100 * time.Millisecond
 // New Builder methods should be added to the public BuilderInterface.
 var _ ksmtypes.BuilderInterface = &Builder{}
 
+// The internal Builder can build the customresourcedefinitions store.
+var _ ksmtypes.ApiextensionsClientSetter = &Builder{}
+
 // Builder helps to build store. It follows the builder pattern
 // (https://en.wikipedia.org/wiki/Builder_pattern).
 type Builder struct {
 	kubeClient                    clientset.Interface
-	apiextensionsClient           apiextensionsclientset.Interface
+	apiextensionsClient           apiextensionsv1client.ApiextensionsV1Interface
 	ctx                           context.Context
 	familyGeneratorFilter         generator.FamilyGeneratorFilter
 	customResourceClients         map[string]any
@@ -203,7 +206,7 @@ func (b *Builder) WithKubeClient(c clientset.Interface) {
 }
 
 // WithApiextensionsClient sets the apiextensionsClient property of a Builder.
-func (b *Builder) WithApiextensionsClient(c apiextensionsclientset.Interface) {
+func (b *Builder) WithApiextensionsClient(c apiextensionsv1client.ApiextensionsV1Interface) {
 	b.apiextensionsClient = c
 }
 
@@ -582,9 +585,7 @@ func (b *Builder) buildCustomResourceDefinitionStores() []cache.Store {
 	return b.buildClusterScopedStores(
 		customResourceDefinitionMetricFamilies(b.allowAnnotationsList["customresourcedefinitions"], b.allowLabelsList["customresourcedefinitions"]),
 		&apiextensionsv1.CustomResourceDefinition{},
-		func(clientset.Interface, string, string) cache.ListerWatcher {
-			return createCustomResourceDefinitionListWatch(b.apiextensionsClient)
-		},
+		b.createCustomResourceDefinitionListWatch,
 		b.useAPIServerCache,
 		b.objectLimit,
 	)

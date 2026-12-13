@@ -21,7 +21,7 @@ import (
 	"fmt"
 
 	"github.com/prometheus/client_golang/prometheus"
-	apiextensionsclientset "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
+	apiextensionsv1client "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset/typed/apiextensions/v1"
 	clientset "k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
 
@@ -100,7 +100,7 @@ func (b *Builder) WithKubeClient(c clientset.Interface) {
 }
 
 // WithApiextensionsClient sets the apiextensionsClient property of a Builder.
-func (b *Builder) WithApiextensionsClient(c apiextensionsclientset.Interface) {
+func (b *Builder) WithApiextensionsClient(c apiextensionsv1client.ApiextensionsV1Interface) {
 	if s, ok := b.internal.(ksmtypes.ApiextensionsClientSetter); ok {
 		s.WithApiextensionsClient(c)
 	}

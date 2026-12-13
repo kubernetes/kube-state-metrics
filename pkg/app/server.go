@@ -30,7 +30,6 @@ import (
 	"net/http/pprof"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -135,18 +134,15 @@ func RunKubeStateMetricsWrapper(ctx context.Context, opts *options.Options, runO
 	return err
 }
 
-// setKubeClients creates the core clientset and, when the
-// customresourcedefinitions store is enabled, the apiextensions clientset.
-func setKubeClients(ctx context.Context, storeBuilder *store.Builder, opts *options.Options, resources []string) (kubernetes.Interface, error) {
+// setKubeClients creates the core clientset and the apiextensions client and
+// sets them on the store builder.
+func setKubeClients(ctx context.Context, storeBuilder *store.Builder, opts *options.Options) (kubernetes.Interface, error) {
 	kubeClient, err := util.CreateKubeClientWithContext(ctx, opts.Apiserver, opts.Kubeconfig)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create client: %w", err)
 	}
 	storeBuilder.WithKubeClient(kubeClient)
 
-	if !slices.Contains(resources, "customresourcedefinitions") {
-		return kubeClient, nil
-	}
 	apiextensionsClient, err := util.CreateApiextensionsClient(opts.Apiserver, opts.Kubeconfig)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create apiextensions client: %w", err)
@@ -379,7 +375,7 @@ func runKubeStateMetrics(ctx context.Context, opts *options.Options, c runConfig
 	proc.StartReaper()
 
 	storeBuilder.WithUtilOptions(opts)
-	kubeClient, err := setKubeClients(ctx, storeBuilder, opts, resources)
+	kubeClient, err := setKubeClients(ctx, storeBuilder, opts)
 	if err != nil {
 		return err
 	}

@@ -22,7 +22,7 @@ import (
 	metricsstore "k8s.io/kube-state-metrics/v2/pkg/metrics_store"
 
 	"github.com/prometheus/client_golang/prometheus"
-	apiextensionsclientset "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
+	apiextensionsv1client "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset/typed/apiextensions/v1"
 	clientset "k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
 
@@ -35,7 +35,7 @@ import (
 // customresourcedefinitions store. It is kept out of BuilderInterface so that
 // adding it does not break existing BuilderInterface implementations.
 type ApiextensionsClientSetter interface {
-	WithApiextensionsClient(c apiextensionsclientset.Interface)
+	WithApiextensionsClient(c apiextensionsv1client.ApiextensionsV1Interface)
 }
 
 // BuilderInterface represent all methods that a Builder should implements

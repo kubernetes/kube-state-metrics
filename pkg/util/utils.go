@@ -22,7 +22,7 @@ import (
 	"runtime"
 	"strings"
 
-	apiextensionsclientset "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
+	apiextensionsv1client "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset/typed/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/discovery"
@@ -88,16 +88,16 @@ func CreateKubeClientWithContext(ctx context.Context, apiserver string, kubeconf
 	return kubeClient, nil
 }
 
-// CreateApiextensionsClient creates an apiextensions clientset for
-// apiextensions.k8s.io resources such as CustomResourceDefinitions, sharing
-// the same rest config settings as the core clientset.
-func CreateApiextensionsClient(apiserver string, kubeconfig string) (apiextensionsclientset.Interface, error) {
+// CreateApiextensionsClient creates an apiextensions.k8s.io/v1 client for
+// CustomResourceDefinitions, sharing the same rest config settings as the
+// core clientset.
+func CreateApiextensionsClient(apiserver string, kubeconfig string) (apiextensionsv1client.ApiextensionsV1Interface, error) {
 	config, err := buildConfig(apiserver, kubeconfig)
 	if err != nil {
 		return nil, err
 	}
 
-	return apiextensionsclientset.NewForConfig(config)
+	return apiextensionsv1client.NewForConfig(config)
 }
 
 // CreateCustomResourceClients creates a custom resource clientset.

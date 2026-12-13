@@ -22,10 +22,10 @@ import (
 	generator "k8s.io/kube-state-metrics/v2/pkg/metric_generator"
 
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
-	apiextensionsclientset "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/watch"
+	clientset "k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
 )
 
@@ -38,6 +38,8 @@ var (
 )
 
 func customResourceDefinitionMetricFamilies(allowAnnotationsList, allowLabelsList []string) []generator.FamilyGenerator {
+	infoLabelKeys := []string{"group", "kind", "scope"}
+
 	return []generator.FamilyGenerator{
 		*generator.NewFamilyGeneratorWithStability(
 			"kube_customresourcedefinition_info",
@@ -47,7 +49,7 @@ func customResourceDefinitionMetricFamilies(allowAnnotationsList, allowLabelsLis
 			"",
 			wrapCustomResourceDefinitionFunc(func(crd *apiextensionsv1.CustomResourceDefinition) *metric.Family {
 				m := metric.Metric{
-					LabelKeys:   []string{"group", "kind", "scope"},
+					LabelKeys:   infoLabelKeys,
 					LabelValues: []string{crd.Spec.Group, crd.Spec.Names.Kind, string(crd.Spec.Scope)},
 					Value:       1,
 				}
@@ -131,17 +133,20 @@ func wrapCustomResourceDefinitionFunc(f func(*apiextensionsv1.CustomResourceDefi
 	}
 }
 
-// createCustomResourceDefinitionListWatch ignores the builder's field selector,
-// like the other cluster-scoped stores: it carries namespace and node selectors
-// (--namespaces-denylist, --node) that do not apply to CustomResourceDefinitions,
-// and spec.nodeName is rejected by the API server for this resource.
-func createCustomResourceDefinitionListWatch(apiextensionsClient apiextensionsclientset.Interface) cache.ListerWatcher {
+// createCustomResourceDefinitionListWatch lists and watches CRDs with the
+// builder's apiextensions client. Like the other cluster-scoped stores it
+// ignores the core clientset, the namespace and the builder's field selector:
+// the selector carries namespace and node selectors (--namespaces-denylist,
+// --node) that do not apply to CustomResourceDefinitions, and spec.nodeName is
+// rejected by the API server for this resource.
+func (b *Builder) createCustomResourceDefinitionListWatch(_ clientset.Interface, _ string, _ string) cache.ListerWatcher {
+	crds := b.apiextensionsClient.CustomResourceDefinitions()
 	return &cache.ListWatch{
 		ListFunc: func(opts metav1.ListOptions) (runtime.Object, error) {
-			return apiextensionsClient.ApiextensionsV1().CustomResourceDefinitions().List(context.TODO(), opts)
+			return crds.List(context.TODO(), opts)
 		},
 		WatchFunc: func(opts metav1.ListOptions) (watch.Interface, error) {
-			return apiextensionsClient.ApiextensionsV1().CustomResourceDefinitions().Watch(context.TODO(), opts)
+			return crds.Watch(context.TODO(), opts)
 		},
 	}
 }

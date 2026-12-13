@@ -28,9 +28,13 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	v1 "k8s.io/api/core/v1"
+	apiextensionsfake "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset/fake"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes/fake"
+	clienttesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/cache"
 
 	"k8s.io/kube-state-metrics/v2/pkg/allowdenylist"
@@ -345,6 +349,38 @@ func TestClusterScopedStoresNotDuplicatedPerNamespace(t *testing.T) {
 
 	if got := len(b.buildNodeStores()); got != 1 {
 		t.Errorf("cluster-scoped node stores across 3 namespaces: got %d, want 1", got)
+	}
+
+	if got := len(b.buildCustomResourceDefinitionStores()); got != 0 {
+		t.Errorf("customresourcedefinition stores without an apiextensions client: got %d, want 0", got)
+	}
+	// The builder's field selector carries namespace and node selectors that
+	// the API server rejects for CustomResourceDefinitions, so the CRD list
+	// must be cluster-wide and unfiltered.
+	b.WithFieldSelectorFilter("metadata.namespace!=kube-system,spec.nodeName=node-1")
+	crdClient := apiextensionsfake.NewSimpleClientset()
+	listed := make(chan clienttesting.ListAction, 1)
+	crdClient.PrependReactor("list", "customresourcedefinitions", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		select {
+		case listed <- action.(clienttesting.ListAction):
+		default:
+		}
+		return false, nil, nil
+	})
+	b.WithApiextensionsClient(crdClient.ApiextensionsV1())
+	if got := len(b.buildCustomResourceDefinitionStores()); got != 1 {
+		t.Errorf("cluster-scoped customresourcedefinition stores across 3 namespaces: got %d, want 1", got)
+	}
+	select {
+	case action := <-listed:
+		if ns := action.GetNamespace(); ns != "" {
+			t.Errorf("customresourcedefinition list namespace: got %q, want cluster-scoped", ns)
+		}
+		if fs := action.GetListRestrictions().Fields.String(); fs != "" {
+			t.Errorf("customresourcedefinition list field selector: got %q, want none", fs)
+		}
+	case <-time.After(wait.ForeverTestTimeout):
+		t.Error("customresourcedefinitions were never listed")
 	}
 
 	if got := len(b.buildPodStores()); got != 3 {

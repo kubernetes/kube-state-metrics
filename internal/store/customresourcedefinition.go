@@ -125,9 +125,7 @@ func wrapCustomResourceDefinitionFunc(f func(*apiextensionsv1.CustomResourceDefi
 
 		metricFamily := f(crd)
 
-		for _, m := range metricFamily.Metrics {
-			m.LabelKeys, m.LabelValues = mergeKeyValues(descCustomResourceDefinitionLabelsDefaultLabels, []string{crd.Name}, m.LabelKeys, m.LabelValues)
-		}
+		metricFamily.SetDefaultLabels(descCustomResourceDefinitionLabelsDefaultLabels, crd.Name)
 
 		return metricFamily
 	}

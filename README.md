@@ -457,6 +457,8 @@ spec:
           - '--namespaces=project1'
 ```
 
+Without `--namespaces`, kube-state-metrics lists every resource at the cluster scope. With RoleBindings only, those lists are forbidden: `/metrics` stays empty while the pod keeps running and `/readyz` still answers OK, and the failures only show up in the logs and in `kube_state_metrics_list_total{result="error"}` on the telemetry port. Cluster-scoped resources such as nodes always need a ClusterRole, so leave them out of `--resources` here.
+
 For the full list of arguments available, see the documentation in [docs/developer/cli-arguments.md](./docs/developer/cli-arguments.md)
 
 #### Helm Chart

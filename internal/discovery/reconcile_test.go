@@ -304,3 +304,25 @@ func TestReconcileOnServedVersionChanges(t *testing.T) {
 		})
 	}
 }
+
+func TestReconcileOnlyCreatesClientsForChangedLifetimes(t *testing.T) {
+	r := &CRDiscoverer{}
+	c := newTestReconciler(r, &fakeStore{}, applicationV1.GroupVersionKind, widgetV1.GroupVersionKind)
+	var created []string
+	c.createClients = func(fs ...customresource.RegistryFactory) (map[string]any, error) {
+		for _, f := range fs {
+			created = append(created, f.Name())
+		}
+		return map[string]any{}, nil
+	}
+	addCRD(r, applicationV1)
+	c.reconcile(t.Context())
+	addCRD(r, widgetV1)
+	c.reconcile(t.Context())
+	deleteCRD(r, applicationV1)
+	addCRD(r, applicationV1)
+	c.reconcile(t.Context())
+	if len(created) != 3 || created[0] != applicationV1.Plural || created[1] != widgetV1.Plural || created[2] != applicationV1.Plural {
+		t.Fatalf("unexpected client creations: %v", created)
+	}
+}

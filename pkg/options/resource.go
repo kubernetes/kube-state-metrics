@@ -29,6 +29,7 @@ var (
 		"certificatesigningrequests":        struct{}{},
 		"configmaps":                        struct{}{},
 		"cronjobs":                          struct{}{},
+		"csinodes":                          struct{}{},
 		"daemonsets":                        struct{}{},
 		"deployments":                       struct{}{},
 		"endpointslices":                    struct{}{},

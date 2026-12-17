@@ -394,6 +394,7 @@ var availableStores = map[string]func(f *Builder) []cache.Store{
 	"configmaps":                        func(b *Builder) []cache.Store { return b.buildConfigMapStores() },
 	"clusterrolebindings":               func(b *Builder) []cache.Store { return b.buildClusterRoleBindingStores() },
 	"cronjobs":                          func(b *Builder) []cache.Store { return b.buildCronJobStores() },
+	"csinodes":                          func(b *Builder) []cache.Store { return b.buildCSINodeStores() },
 	"daemonsets":                        func(b *Builder) []cache.Store { return b.buildDaemonSetStores() },
 	"deployments":                       func(b *Builder) []cache.Store { return b.buildDeploymentStores() },
 	"deviceclasses":                     func(b *Builder) []cache.Store { return b.buildDeviceClassStores() },
@@ -599,6 +600,10 @@ func (b *Builder) buildMutatingAdmissionPolicyBindingStores() []cache.Store {
 
 func (b *Builder) buildValidatingWebhookConfigurationStores() []cache.Store {
 	return b.buildClusterScopedStores(validatingWebhookConfigurationMetricFamilies, &admissionregistrationv1.ValidatingWebhookConfiguration{}, createValidatingWebhookConfigurationListWatch, b.useAPIServerCache, b.objectLimit)
+}
+
+func (b *Builder) buildCSINodeStores() []cache.Store {
+	return b.buildClusterScopedStores(csiNodeMetricFamilies, &storagev1.CSINode{}, createCSINodeListWatch, b.useAPIServerCache, b.objectLimit)
 }
 
 func (b *Builder) buildVolumeAttachmentStores() []cache.Store {

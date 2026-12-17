@@ -78,6 +78,7 @@ server_read_timeout: 30s
 | `server_read_timeout` | `--server-read-timeout` | duration |
 | `server_write_timeout` | `--server-write-timeout` | duration |
 | `shutdown_delay` | `--shutdown-delay` | duration |
+| `store_sync_timeout` | `--store-sync-timeout` | duration |
 | `shard` | `--shard` | integer |
 | `telemetry_host` | `--telemetry-host` | string |
 | `telemetry_port` | `--telemetry-port` | integer |

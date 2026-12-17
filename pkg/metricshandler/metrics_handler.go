@@ -23,9 +23,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/klauspost/compress/gzip"
 	"github.com/prometheus/common/expfmt"
@@ -41,6 +44,8 @@ import (
 	metricsstore "k8s.io/kube-state-metrics/v2/pkg/metrics_store"
 	"k8s.io/kube-state-metrics/v2/pkg/options"
 )
+
+var errInvalidStoreSyncTimeout = errors.New("invalid store sync timeout")
 
 // negotiableFormats lists the exposition formats considered during content
 // negotiation, in order of preference. It matches the list used by the
@@ -112,16 +117,31 @@ func (c ctxWriter) Write(p []byte) (n int, err error) {
 
 // MetricsHandler is a http.Handler that exposes the main kube-state-metrics
 // /metrics endpoint. It allows concurrent reconfiguration at runtime.
+//
+// BuildWriters, ConfigureStore and ConfigureSharding wait for the first
+// attempt, supersession, or caller cancellation. Native warm rebuilds with
+// the same caller lifetime swap resources independently. Independent
+// contexts keep the entire replacement atomic. After one sync window the caller may return while
+// remaining resources and retries continue. Ready reports scrape availability,
+// even during a rollout. Discovery and autosharding use asynchronous requests.
 type MetricsHandler struct {
 	kubeClient   kubernetes.Interface
 	storeBuilder ksmtypes.BuilderInterface
 	opts         *options.Options
+	// storeSyncTimeout is copied in New. A reload decodes YAML into opts while an old rebuild may still run.
+	storeSyncTimeout time.Duration
 
-	cancel func()
+	// Each namespace watch can be retired independently of its siblings.
+	installedOwnerDone     <-chan struct{}
+	resourceStores         map[string]namespaceStores
+	cancel                 func()
+	stopInstalledGenBridge func()
 
 	// mtx protects metricsWriters, shardingConfigured, curShard, curTotalShards, and storeBuilder config.
 	mtx            *sync.RWMutex
 	metricsWriters metricsstore.MetricsWriterList
+	// writersReady is set when a generation is installed (including an intentionally empty list).
+	writersReady atomic.Bool
 	// shardingConfigured is set once ConfigureSharding has run for the first time.
 	// Until then, e.g. because autosharding could not derive the shard from the
 	// StatefulSet, there is nothing meaningful to serve.
@@ -129,78 +149,314 @@ type MetricsHandler struct {
 	curTotalShards     int
 	curShard           int32
 	enableGZIPEncoding bool
+
+	rebuildMu          sync.Mutex
+	configRevision     atomic.Uint64
+	forceRefreshRev    uint64 // explicit BuildWriters request, protected by rebuildMu
+	lastHandledRev     atomic.Uint64
+	activeCandidateGen uint64
+	// requestOwnerByRev maps a pending config revision to the caller context that registered it
+	// (sync or async). Removed when the worker finishes that revision (publish, discard, or supersede).
+	requestOwnerByRev map[uint64]context.Context
+	syncWaiters       []*syncWaiter
+	activeCancel      context.CancelFunc
+	workerWake        chan struct{}
+	workerStop        chan struct{}
+	workerStopped     sync.Once
+	workerRunning     bool // protected by rebuildMu
+	workerParentCtx   context.Context
+	workerWG          sync.WaitGroup
+
+	runCtxMu sync.Mutex
+
+	// beforeSwap runs after the sync wait and before install. Tests use it to inject another rebuild.
+	beforeSwap func()
+	// beforeInstallWriters runs at the start of installWriters, before mtx is acquired. Tests only.
+	beforeInstallWriters func()
+	// onCandidateCancel runs when rebuildLoop calls genCancel after a failed publish. Tests only.
+	onCandidateCancel func()
 }
 
 // New creates and returns a new MetricsHandler with the given options.
+// opts may be nil, in which case a fresh [options.NewOptions] is used (handlers do not share that instance).
+// A zero-valued *options.Options is not treated as nil; explicit zero fields (including store_sync_timeout 0) are kept.
+// It panics when store_sync_timeout is negative; use NewValidated for an error return.
 func New(opts *options.Options, kubeClient kubernetes.Interface, storeBuilder ksmtypes.BuilderInterface, enableGZIPEncoding bool) *MetricsHandler {
-	return &MetricsHandler{
+	effective, err := effectiveHandlerOpts(opts)
+	if err != nil {
+		panic(err)
+	}
+	return mustNewHandler(effective, kubeClient, storeBuilder, enableGZIPEncoding)
+}
+
+// NewValidated is like New but returns an error instead of panicking on invalid store_sync_timeout.
+func NewValidated(opts *options.Options, kubeClient kubernetes.Interface, storeBuilder ksmtypes.BuilderInterface, enableGZIPEncoding bool) (*MetricsHandler, error) {
+	effective, err := effectiveHandlerOpts(opts)
+	if err != nil {
+		return nil, err
+	}
+	return mustNewHandler(effective, kubeClient, storeBuilder, enableGZIPEncoding), nil
+}
+
+func effectiveHandlerOpts(opts *options.Options) (*options.Options, error) {
+	if opts == nil {
+		def := options.NewOptions()
+		return def, nil
+	}
+	if opts.StoreSyncTimeout < 0 {
+		return nil, fmt.Errorf("%w: %s", errInvalidStoreSyncTimeout, opts.StoreSyncTimeout)
+	}
+	return opts, nil
+}
+
+func mustNewHandler(opts *options.Options, kubeClient kubernetes.Interface, storeBuilder ksmtypes.BuilderInterface, enableGZIPEncoding bool) *MetricsHandler {
+	parentCtx := context.Background()
+	h := &MetricsHandler{
 		opts:               opts,
+		storeSyncTimeout:   opts.StoreSyncTimeout,
 		kubeClient:         kubeClient,
 		storeBuilder:       storeBuilder,
 		enableGZIPEncoding: enableGZIPEncoding,
 		mtx:                &sync.RWMutex{},
+		requestOwnerByRev:  make(map[uint64]context.Context),
+		workerWake:         make(chan struct{}, 1),
+		workerStop:         make(chan struct{}),
+		workerParentCtx:    parentCtx,
 	}
+	return h
 }
 
-// BuildWriters builds the metrics writers, cancelling any previous context and passing a new one on every build.
-// Build can be used multiple times and concurrently.
+// BuildWriters waits for the initial rebuild attempt or its sync window to end.
+// On startup, pending stores can continue syncing after the timeout. A zero timeout skips the sync wait.
+// Automatic retries after a timed-out attempt continue asynchronously without blocking the caller.
 func (m *MetricsHandler) BuildWriters(ctx context.Context) {
-	m.mtx.Lock()
-	defer m.mtx.Unlock()
-	m.buildWritersLocked(ctx)
+	m.enqueueRebuild(ctx, true, nil)
 }
 
-// buildWritersLocked rebuilds the writers; the caller must hold mtx.
-func (m *MetricsHandler) buildWritersLocked(ctx context.Context) {
-	if m.cancel != nil {
-		m.cancel()
+// BuildWritersAsync schedules a rebuild without waiting for the attempt to finish.
+func (m *MetricsHandler) BuildWritersAsync(ctx context.Context) {
+	m.enqueueRebuild(ctx, false, nil)
+}
+
+func (m *MetricsHandler) logSkippedInstall(genCtx context.Context, waitErr error, writerCount int) {
+	reason := waitErr
+	if genCtx.Err() != nil {
+		reason = genCtx.Err()
 	}
-	ctx, m.cancel = context.WithCancel(ctx)
-	m.storeBuilder.WithContext(ctx)
-	m.metricsWriters = m.storeBuilder.Build()
+	if reason == nil || errors.Is(reason, context.Canceled) || errors.Is(reason, context.DeadlineExceeded) {
+		klog.InfoS("Store sync ended before writer install; keeping previous writers",
+			"reason", reason,
+			"writerCount", writerCount,
+		)
+		return
+	}
+	klog.ErrorS(reason, "Store sync failed during metrics writer rebuild; keeping previous writers",
+		"writerCount", writerCount,
+	)
 }
 
-// ConfigureStore applies storeBuilder configuration under mtx, then rebuilds writers.
-// With autosharding, the rebuild is skipped until sharding is configured, as the
-// builder still carries the static default sharding; ConfigureSharding builds the
-// writers with the applied configuration once the shard is known.
-func (m *MetricsHandler) ConfigureStore(ctx context.Context, configure func(ksmtypes.BuilderInterface) error) error {
+func installableSync(err error) bool {
+	return err == nil
+}
+
+func (m *MetricsHandler) installWriters(genCtx context.Context, attemptRevision uint64, writers metricsstore.MetricsWriterList, cancel context.CancelFunc, stopGenOwnerBridge func(), startupOnly bool, resources map[string]namespaceStores) bool {
+	if m.beforeInstallWriters != nil {
+		m.beforeInstallWriters()
+	}
+	// Lock rebuildMu before mtx so enqueueRebuild cannot call activeCancel while this path is
+	// between publishing checks and clearing activeCancel (P1 handoff race).
+	m.rebuildMu.Lock()
+	if m.workerStopping() || m.configRevision.Load() != attemptRevision {
+		m.rebuildMu.Unlock()
+		return false
+	}
 	m.mtx.Lock()
-	defer m.mtx.Unlock()
-	if configure != nil {
-		if err := configure(m.storeBuilder); err != nil {
-			return err
+	// A pending store can complete a list while we are waiting for the
+	// publication lock. Keep those serving writers.
+	if genCtx.Err() != nil || m.runContext().Err() != nil || (startupOnly && m.hasServingStoresLocked()) {
+		m.mtx.Unlock()
+		m.rebuildMu.Unlock()
+		return false
+	}
+	// A CRD can disappear after a successful LIST but before publication.
+	// A stopped watch must not contribute stale samples or establish readiness.
+	emptySelection := len(writers) == 0
+	if len(resources) != 0 {
+		writers = slices.DeleteFunc(writers, func(w *metricsstore.MetricsWriter) bool {
+			parts := resources[w.ResourceName]
+			if !parts.stopped() {
+				return false
+			}
+			parts.stop()
+			delete(resources, w.ResourceName)
+			return true
+		})
+	}
+	oldCancel := m.cancel
+	oldStopBridge := m.stopInstalledGenBridge
+	for _, parts := range m.resourceStores {
+		parts.stop()
+	}
+	if owner := m.requestOwnerByRev[attemptRevision]; owner != nil {
+		m.installedOwnerDone = owner.Done()
+	}
+	m.forceRefreshRev = 0
+	m.resourceStores = resources
+	m.metricsWriters = writers
+	m.cancel = cancel
+	m.stopInstalledGenBridge = stopGenOwnerBridge
+	m.writersReady.Store(emptySelection || len(writers) > 0)
+	m.shardingConfigured = true
+	// Clear candidate slot only after publish; if mtx checks failed we still cancel via runOneCandidate.
+	if m.activeCandidateGen == attemptRevision {
+		m.activeCancel = nil
+		m.activeCandidateGen = 0
+	}
+	m.mtx.Unlock()
+	m.rebuildMu.Unlock()
+	if oldCancel != nil {
+		oldCancel()
+	}
+	if oldStopBridge != nil {
+		oldStopBridge()
+	}
+	return true
+}
+
+func (m *MetricsHandler) doRebuild(genCtx, owner context.Context, resources map[string]namespaceStores, batch *candidateBatch) (metricsstore.MetricsWriterList, error) {
+	m.mtx.Lock()
+	m.storeBuilder.WithContext(genCtx)
+	var writers metricsstore.MetricsWriterList
+	if b := m.nativeBuilder(); b != nil && m.storeSyncTimeout > 0 {
+		names := b.BeginResources()
+		batch.begin(owner, b, names)
+		for _, name := range names {
+			job := batch.jobs[name]
+			if job == nil {
+				job = &replacement{name: name}
+				batch.start(m.runContext(), owner, b, job)
+			}
+			resources[name] = job.parts
+			writers = append(writers, job.parts.writer(name))
 		}
+		m.mtx.Unlock()
+		// The initial observation window starts after construction and
+		// survives discovery changes, even if the resource set changes.
+		if batch.deadline.IsZero() {
+			batch.deadline = time.Now().Add(m.storeSyncTimeout)
+		}
+		waitCtx, cancel := context.WithDeadline(genCtx, batch.deadline)
+		defer cancel()
+		for _, name := range names {
+			if err := batch.jobs[name].wait(waitCtx); err != nil {
+				if genCtx.Err() != nil {
+					return writers, genCtx.Err()
+				}
+				return writers, ksmtypes.ErrStoreSyncTimeout
+			}
+		}
+		// A stopped reflector can finish the wait without ever listing.
+		// Only an intentionally empty selection can serve without a sync.
+		if len(names) > 0 {
+			writers, _ = writers.WithInitialSyncGates()
+		}
+		return writers, genCtx.Err()
 	}
-	if m.autoSharding() && !m.shardingConfigured {
-		return nil
+	writers = m.storeBuilder.Build()
+	m.mtx.Unlock()
+
+	if err := genCtx.Err(); err != nil {
+		return writers, err
 	}
-	m.buildWritersLocked(ctx)
-	return nil
+	if m.storeSyncTimeout == 0 {
+		return writers, nil
+	}
+	syncer, ok := m.storeBuilder.(ksmtypes.StoreSyncBuilder)
+	if !ok {
+		return writers, nil
+	}
+	err := syncer.WaitForStoresSync(genCtx, m.storeSyncTimeout)
+	if ctxErr := genCtx.Err(); ctxErr != nil {
+		return writers, ctxErr
+	}
+	return writers, err
 }
 
-// ConfigureSharding configures sharding. Configuration can be used multiple times and
-// concurrently.
-func (m *MetricsHandler) ConfigureSharding(ctx context.Context, shard int32, totalShards int) {
-	m.mtx.Lock()
-	defer m.mtx.Unlock()
+// Ready reports whether the current writers can serve a metrics scrape.
+func (m *MetricsHandler) Ready() bool {
+	m.mtx.RLock()
+	defer m.mtx.RUnlock()
+	return m.canServeLocked()
+}
 
+func (m *MetricsHandler) canServeLocked() bool {
+	return m.writersReady.Load() && m.metricsWriters.CanServe()
+}
+
+func (m *MetricsHandler) hasServingStoresLocked() bool {
+	return m.writersReady.Load() && m.metricsWriters.HasSyncedStores()
+}
+
+func (m *MetricsHandler) hasServingStores() bool {
+	m.mtx.RLock()
+	defer m.mtx.RUnlock()
+	return m.hasServingStoresLocked()
+}
+
+// ConfigureStore applies storeBuilder configuration and waits for one rebuild
+// attempt. With autosharding, a rebuild waits until the shard is known.
+func (m *MetricsHandler) ConfigureStore(ctx context.Context, configure func(ksmtypes.BuilderInterface) error) error {
+	return m.configureStore(ctx, configure, true)
+}
+
+// ConfigureStoreAsync applies storeBuilder configuration without waiting for sync.
+func (m *MetricsHandler) ConfigureStoreAsync(ctx context.Context, configure func(ksmtypes.BuilderInterface) error) error {
+	return m.configureStore(ctx, configure, false)
+}
+
+func (m *MetricsHandler) configureStore(ctx context.Context, configure func(ksmtypes.BuilderInterface) error, wait bool) error {
+	return m.enqueueRebuild(ctx, wait, func() (bool, error) {
+		if configure != nil {
+			if err := configure(m.storeBuilder); err != nil {
+				return false, err
+			}
+		}
+		// The desired shard is known before the first generation publishes.
+		return !m.autoSharding() || m.curTotalShards > 0 || m.shardingConfigured, nil
+	})
+}
+
+// ConfigureSharding starts a reshard and waits as described by BuildWriters.
+func (m *MetricsHandler) ConfigureSharding(ctx context.Context, shard int32, totalShards int) {
+	m.configureSharding(ctx, shard, totalShards, true)
+}
+
+// ConfigureShardingAsync schedules a sharding update without waiting for sync.
+func (m *MetricsHandler) ConfigureShardingAsync(ctx context.Context, shard int32, totalShards int) {
+	m.configureSharding(ctx, shard, totalShards, false)
+}
+
+func (m *MetricsHandler) configureSharding(ctx context.Context, shard int32, totalShards int, wait bool) {
 	if totalShards != 1 {
 		klog.InfoS("Configuring sharding of this instance to be shard index (zero-indexed) out of total shards", "shard", shard, "totalShards", totalShards)
 	}
-	m.curShard = shard
-	m.curTotalShards = totalShards
-	m.storeBuilder.WithSharding(shard, totalShards)
-	// Build under the same lock that marks sharding as configured, so a scrape
-	// never sees it configured before the writers exist.
-	m.buildWritersLocked(ctx)
-	m.shardingConfigured = true
+	m.enqueueRebuild(ctx, wait, func() (bool, error) {
+		m.curShard = shard
+		m.curTotalShards = totalShards
+		m.storeBuilder.WithSharding(shard, totalShards)
+		return true, nil
+	})
 }
 
 // Run configures the MetricsHandler's sharding and if autosharding is enabled
 // re-configures sharding on re-sharding events. Run should only be called
 // once.
 func (m *MetricsHandler) Run(ctx context.Context) error {
+	m.runCtxMu.Lock()
+	m.workerParentCtx = ctx
+	m.runCtxMu.Unlock()
+	defer m.Close()
+
 	if !m.autoSharding() {
 		klog.InfoS("Autosharding disabled")
 		m.ConfigureSharding(ctx, m.opts.Shard, m.opts.TotalShards)
@@ -246,7 +502,7 @@ func (m *MetricsHandler) Run(ctx context.Context) error {
 				return
 			}
 
-			m.ConfigureSharding(ctx, shard, totalShards)
+			m.ConfigureShardingAsync(ctx, shard, totalShards)
 		},
 		UpdateFunc: func(oldo, curo any) {
 			old := oldo.(*appsv1.StatefulSet)
@@ -273,7 +529,7 @@ func (m *MetricsHandler) Run(ctx context.Context) error {
 				return
 			}
 
-			m.ConfigureSharding(ctx, shard, totalShards)
+			m.ConfigureShardingAsync(ctx, shard, totalShards)
 		},
 	})
 	go i.Run(ctx.Done())
@@ -298,9 +554,14 @@ func (m *MetricsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// rather than mutated, so a snapshot stays readable and self-consistent even
 	// if it is rebuilt mid-response.
 	m.mtx.RLock()
+	ready := m.canServeLocked()
 	writers := m.metricsWriters
 	configured := m.shardingConfigured
 	m.mtx.RUnlock()
+	if !ready {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
 
 	// An empty 200 would be recorded as every series of this instance going
 	// stale; a failed scrape makes the problem visible as up == 0 instead.

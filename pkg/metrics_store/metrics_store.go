@@ -18,6 +18,7 @@ package metricsstore
 
 import (
 	"runtime"
+	"slices"
 	"sync"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -67,6 +68,8 @@ type MetricsStore struct {
 	// onObjectDropped is called for every add or update of an object that is
 	// not stored because objectLimit was reached.
 	onObjectDropped func()
+	initialSyncDone chan struct{}
+	initialSyncOnce sync.Once
 	// onReplace is called after each successful Replace.
 	onReplace func()
 }
@@ -109,11 +112,38 @@ func NewMetricsStore(headers []string, generateFunc func(any) []metric.FamilyInt
 		metrics:               &sync.Map{},
 		lastResourceVersion:   &rv,
 		lastResourceVersionMu: &sync.RWMutex{},
+		initialSyncDone:       make(chan struct{}),
 	}
 	for _, opt := range opts {
 		opt(s)
 	}
 	return s
+}
+
+// SameFamilies reports whether two stores can share a writer. The writer
+// indexes every object's rendered families using the first store's headers.
+func (s *MetricsStore) SameFamilies(other *MetricsStore) bool {
+	return slices.Equal(s.headers, other.headers)
+}
+
+// CompleteInitialSync marks a store ready after Replace, or after its
+// custom generator has finished building it without a reflector.
+func (s *MetricsStore) CompleteInitialSync() {
+	s.initialSyncOnce.Do(func() { close(s.initialSyncDone) })
+}
+
+// InitialSyncDone closes when this store has finished initial population.
+func (s *MetricsStore) InitialSyncDone() <-chan struct{} {
+	return s.initialSyncDone
+}
+
+func (s *MetricsStore) hasSynced() bool {
+	select {
+	case <-s.initialSyncDone:
+		return true
+	default:
+		return false
+	}
 }
 
 // precomputeHeaders parses each header once at store construction, returning the
@@ -369,6 +399,7 @@ func (s *MetricsStore) Replace(list []any, resourceVersion string) error {
 	storeRendered(0)
 
 	s.setLastResourceVersion(resourceVersion)
+	s.CompleteInitialSync()
 	if s.onReplace != nil {
 		s.onReplace()
 	}

@@ -215,13 +215,14 @@ func resourceSliceNodeSelection(rs *resourcev1.ResourceSlice) string {
 	}
 }
 
-func createResourceSliceListWatch(kubeClient clientset.Interface, _ string, _ string) cache.ListerWatcher {
+func createResourceSliceListWatch(ctx context.Context, kubeClient clientset.Interface, _ string, _ string) cache.ListerWatcher {
+	listCtx := ListWatchContext(ctx)
 	return &cache.ListWatch{
 		ListFunc: func(opts metav1.ListOptions) (runtime.Object, error) {
-			return kubeClient.ResourceV1().ResourceSlices().List(context.TODO(), opts)
+			return kubeClient.ResourceV1().ResourceSlices().List(listCtx, opts)
 		},
 		WatchFunc: func(opts metav1.ListOptions) (watch.Interface, error) {
-			return kubeClient.ResourceV1().ResourceSlices().Watch(context.TODO(), opts)
+			return kubeClient.ResourceV1().ResourceSlices().Watch(listCtx, opts)
 		},
 	}
 }

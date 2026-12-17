@@ -65,12 +65,10 @@ import (
 
 func BenchmarkKubeStateMetrics(b *testing.B) {
 	fixtureMultiplier := 1000
-	requestCount := 1000
 
 	b.Logf(
-		"starting kube-state-metrics benchmark with fixtureMultiplier %v and requestCount %v",
+		"starting kube-state-metrics benchmark with fixtureMultiplier %v",
 		fixtureMultiplier,
-		requestCount,
 	)
 
 	kubeClient := fake.NewSimpleClientset()
@@ -110,22 +108,18 @@ func BenchmarkKubeStateMetrics(b *testing.B) {
 	builder.WithAllowAnnotations(map[string][]string{})
 	builder.WithAllowLabels(map[string][]string{})
 
-	// This test is not suitable to be compared in terms of time, as it includes
-	// a one second wait. Use for memory allocation comparisons, profiling, ...
-	handler := metricshandler.New(&options.Options{}, kubeClient, builder, false)
-	b.Run("GenerateMetrics", func(_ *testing.B) {
-		handler.ConfigureSharding(ctx, 0, 1)
-
-		// Wait for caches to fill
-		time.Sleep(time.Second)
-	})
+	// This test is not suitable to be compared in terms of time, as it waits for
+	// the initial writer generation. Use for memory allocation comparisons, profiling, ...
+	handler := metricshandler.New(syncedHandlerOptions(), kubeClient, builder, false)
+	handler.ConfigureSharding(ctx, 0, 1)
+	waitForHandlerReady(b, handler)
 
 	req := httptest.NewRequest("GET", "http://localhost:8080/metrics", nil)
 
 	b.Run("MakeRequests", func(b *testing.B) {
 		var accumulatedContentLength int
 
-		for range requestCount {
+		for range b.N {
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, req)
 
@@ -144,8 +138,26 @@ func BenchmarkKubeStateMetrics(b *testing.B) {
 			b.StartTimer()
 		}
 
-		b.SetBytes(int64(accumulatedContentLength))
+		b.SetBytes(int64(accumulatedContentLength) / int64(b.N))
 	})
+}
+
+// syncedHandlerOptions waits for reflector lists before installing writers.
+// A zero StoreSyncTimeout installs immediately, before the fake client has listed.
+func syncedHandlerOptions() *options.Options {
+	return &options.Options{StoreSyncTimeout: options.DefaultStoreSyncTimeout}
+}
+
+// waitForHandlerReady blocks until the handler has installed a writer generation.
+func waitForHandlerReady(tb testing.TB, handler *metricshandler.MetricsHandler) {
+	tb.Helper()
+	deadline := time.Now().Add(60 * time.Second)
+	for !handler.Ready() {
+		if time.Now().After(deadline) {
+			tb.Fatal("metrics handler did not become ready before deadline")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // TestFullScrapeCycle is a simple smoke test covering the entire cycle from
@@ -195,11 +207,10 @@ func TestFullScrapeCycle(t *testing.T) {
 		},
 	})
 
-	handler := metricshandler.New(&options.Options{}, kubeClient, builder, false)
+	handler := metricshandler.New(syncedHandlerOptions(), kubeClient, builder, false)
 	handler.ConfigureSharding(ctx, 0, 1)
 
-	// Wait for caches to fill
-	time.Sleep(time.Second)
+	waitForHandlerReady(t, handler)
 
 	req := httptest.NewRequest("GET", "http://localhost:8080/metrics", nil)
 
@@ -400,7 +411,7 @@ kube_pod_status_phase{namespace="default",pod="pod0",uid="abc-0",phase="Unknown"
 		}
 	}
 
-	telemetryMux := buildTelemetryServer(reg, false, nil)
+	telemetryMux := buildTelemetryServer(reg, handler, false, nil)
 
 	req2 := httptest.NewRequest("GET", "http://localhost:8081/metrics", nil)
 
@@ -474,7 +485,8 @@ func TestPprofRouting(t *testing.T) {
 		}
 
 		reg := prometheus.NewRegistry()
-		telemetryMux := buildTelemetryServer(reg, authEnabled, cfg)
+		telemetryHandler := metricshandler.New(options.NewOptions(), fake.NewSimpleClientset(), nil, false)
+		telemetryMux := buildTelemetryServer(reg, telemetryHandler, authEnabled, cfg)
 		for _, path := range pprofPaths {
 			req := httptest.NewRequest("GET", "http://localhost:8081"+path, nil)
 			_, pattern := telemetryMux.Handler(req)
@@ -534,7 +546,7 @@ func TestShardingEquivalenceScrapeCycle(t *testing.T) {
 	unshardedBuilder.WithAllowLabels(map[string][]string{})
 	unshardedBuilder.WithGenerateStoresFunc(unshardedBuilder.DefaultGenerateStoresFunc())
 
-	unshardedHandler := metricshandler.New(&options.Options{}, kubeClient, unshardedBuilder, false)
+	unshardedHandler := metricshandler.New(syncedHandlerOptions(), kubeClient, unshardedBuilder, false)
 	unshardedHandler.ConfigureSharding(ctx, 0, 1)
 
 	regShard1 := prometheus.NewRegistry()
@@ -550,7 +562,7 @@ func TestShardingEquivalenceScrapeCycle(t *testing.T) {
 	shardedBuilder1.WithAllowLabels(map[string][]string{})
 	shardedBuilder1.WithGenerateStoresFunc(shardedBuilder1.DefaultGenerateStoresFunc())
 
-	shardedHandler1 := metricshandler.New(&options.Options{}, kubeClient, shardedBuilder1, false)
+	shardedHandler1 := metricshandler.New(syncedHandlerOptions(), kubeClient, shardedBuilder1, false)
 	shardedHandler1.ConfigureSharding(ctx, 0, 2)
 
 	regShard2 := prometheus.NewRegistry()
@@ -566,11 +578,12 @@ func TestShardingEquivalenceScrapeCycle(t *testing.T) {
 	shardedBuilder2.WithAllowLabels(map[string][]string{})
 	shardedBuilder2.WithGenerateStoresFunc(shardedBuilder2.DefaultGenerateStoresFunc())
 
-	shardedHandler2 := metricshandler.New(&options.Options{}, kubeClient, shardedBuilder2, false)
+	shardedHandler2 := metricshandler.New(syncedHandlerOptions(), kubeClient, shardedBuilder2, false)
 	shardedHandler2.ConfigureSharding(ctx, 1, 2)
 
-	// Wait for caches to fill
-	time.Sleep(time.Second)
+	waitForHandlerReady(t, unshardedHandler)
+	waitForHandlerReady(t, shardedHandler1)
+	waitForHandlerReady(t, shardedHandler2)
 
 	// unsharded request as the controlled environment
 	req := httptest.NewRequest("GET", "http://localhost:8080/metrics", nil)
@@ -719,11 +732,10 @@ func TestCustomResourceExtension(t *testing.T) {
 		},
 	})
 
-	handler := metricshandler.New(&options.Options{}, kubeClient, builder, false)
+	handler := metricshandler.New(syncedHandlerOptions(), kubeClient, builder, false)
 	handler.ConfigureSharding(ctx, 0, 1)
 
-	// Wait for caches to fill
-	time.Sleep(time.Second)
+	waitForHandlerReady(t, handler)
 
 	req := httptest.NewRequest("GET", "http://localhost:8080/metrics", nil)
 
@@ -1082,10 +1094,10 @@ func TestBuildServersServeLandingPage(t *testing.T) {
 
 	builder := store.NewBuilder()
 	builder.WithMetrics(prometheus.NewRegistry())
-	handler := metricshandler.New(&options.Options{}, kubeClient, builder, false)
+	handler := metricshandler.New(syncedHandlerOptions(), kubeClient, builder, false)
 
 	for name, mux := range map[string]*http.ServeMux{
-		"telemetry": buildTelemetryServer(prometheus.NewRegistry(), false, nil),
+		"telemetry": buildTelemetryServer(prometheus.NewRegistry(), handler, false, nil),
 		"metrics":   buildMetricsServer(handler, durationVec, kubeClient, false, nil),
 	} {
 		req := httptest.NewRequest("GET", "/", nil)
@@ -1098,7 +1110,7 @@ func TestBuildServersServeLandingPage(t *testing.T) {
 	}
 }
 
-func TestConfigureResourcesAndMetrics(t *testing.T) {
+func TestApplyOptionsConfigReplacesResourceAndMetricSets(t *testing.T) {
 	// Prepare a config file in YAML format
 	configYAML := `
 "resources":
@@ -1127,69 +1139,61 @@ func TestConfigureResourcesAndMetrics(t *testing.T) {
 	opts.LabelsAllowList = options.LabelsAllowList{"oldlabel": {"oldvalue"}}
 	opts.AnnotationsAllowList = options.LabelsAllowList{"oldannotation": {"oldvalue"}}
 
-	newOpts := configureResourcesAndMetrics(opts, []byte(configYAML))
+	if err := applyOptionsConfig(opts, runConfig{configFile: []byte(configYAML)}, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
 
 	// Check resources
 	expectedResources := []string{"pod", "service"}
 	for _, r := range expectedResources {
-		if _, ok := newOpts.Resources[r]; !ok {
+		if _, ok := opts.Resources[r]; !ok {
 			t.Errorf("expected resource %q in opts.Resources", r)
 		}
 	}
-	if _, ok := newOpts.Resources["oldresource"]; ok {
+	if _, ok := opts.Resources["oldresource"]; ok {
 		t.Errorf("expected oldresource to be overwritten")
 	}
 
 	// Check metric allowlist
-	if _, ok := newOpts.MetricAllowlist["kube_pod_info"]; !ok {
+	if _, ok := opts.MetricAllowlist["kube_pod_info"]; !ok {
 		t.Errorf("expected kube_pod_info in MetricAllowlist")
 	}
-	if _, ok := newOpts.MetricAllowlist["oldallow"]; ok {
+	if _, ok := opts.MetricAllowlist["oldallow"]; ok {
 		t.Errorf("expected oldallow to be overwritten")
 	}
 
 	// Check metric denylist
-	if _, ok := newOpts.MetricDenylist["kube_pod_labels"]; !ok {
+	if _, ok := opts.MetricDenylist["kube_pod_labels"]; !ok {
 		t.Errorf("expected kube_pod_labels in MetricDenylist")
 	}
-	if _, ok := newOpts.MetricDenylist["olddeny"]; ok {
+	if _, ok := opts.MetricDenylist["olddeny"]; ok {
 		t.Errorf("expected olddeny to be overwritten")
 	}
 
 	// Check metric opt-in list
-	if _, ok := newOpts.MetricOptInList["kube_pod_status_phase"]; !ok {
+	if _, ok := opts.MetricOptInList["kube_pod_status_phase"]; !ok {
 		t.Errorf("expected kube_pod_status_phase in MetricOptInList")
 	}
-	if _, ok := newOpts.MetricOptInList["oldoptin"]; ok {
+	if _, ok := opts.MetricOptInList["oldoptin"]; ok {
 		t.Errorf("expected oldoptin to be overwritten")
 	}
 
 	// Check labels allow list
-	if vals, ok := newOpts.LabelsAllowList["labelX"]; !ok || len(vals) != 2 || vals[0] != "foo" || vals[1] != "bar" {
+	if vals, ok := opts.LabelsAllowList["labelX"]; !ok || len(vals) != 2 || vals[0] != "foo" || vals[1] != "bar" {
 		t.Errorf("expected labelX with values [foo bar], got %v", vals)
 	}
-	if vals, ok := newOpts.LabelsAllowList["oldlabel"]; ok {
+	if vals, ok := opts.LabelsAllowList["oldlabel"]; ok {
 		t.Errorf("expected oldlabel to be overwritten, got %v", vals)
 	}
 
 	// Check annotations allow list
-	if vals, ok := newOpts.AnnotationsAllowList["annotationY"]; !ok || len(vals) != 1 || vals[0] != "baz" {
+	if vals, ok := opts.AnnotationsAllowList["annotationY"]; !ok || len(vals) != 1 || vals[0] != "baz" {
 		t.Errorf("expected annotationY with value [baz], got %v", vals)
 	}
-	if vals, ok := newOpts.AnnotationsAllowList["oldannotation"]; ok {
+	if vals, ok := opts.AnnotationsAllowList["oldannotation"]; ok {
 		t.Errorf("expected oldannotation to be overwritten, got %v", vals)
 	}
 
-}
-
-func TestConfigureResourcesAndMetrics_InvalidYAML(t *testing.T) {
-	opts := options.NewOptions()
-	invalidYAML := []byte("invalid: [unclosed")
-	// Should not panic or overwrite opts
-	result := configureResourcesAndMetrics(opts, invalidYAML)
-	if result != opts {
-		t.Errorf("expected opts to be returned unchanged on invalid YAML")
-	}
 }
 
 // TestRunKubeStateMetricsMalformedConfigReturnsError verifies that a run given

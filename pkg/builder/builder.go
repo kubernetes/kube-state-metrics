@@ -18,7 +18,7 @@ package builder
 
 import (
 	"context"
-	"fmt"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	clientset "k8s.io/client-go/kubernetes"
@@ -39,7 +39,7 @@ var _ ksmtypes.BuilderInterface = &Builder{}
 // Builder helps to build store. It follows the builder pattern
 // (https://en.wikipedia.org/wiki/Builder_pattern).
 type Builder struct {
-	internal ksmtypes.BuilderInterface
+	internal *internalstore.Builder
 }
 
 // NewBuilder returns a new builder.
@@ -63,11 +63,7 @@ func (b *Builder) WithEnabledResources(c []string) error {
 // ReplaceEnabledCustomResources replaces discovered custom resources while
 // preserving built-in enabled resource names.
 func (b *Builder) ReplaceEnabledCustomResources(c []string) error {
-	replacer, ok := b.internal.(ksmtypes.CustomResourceReplacer)
-	if !ok {
-		return fmt.Errorf("builder does not support replacing custom resources")
-	}
-	return replacer.ReplaceEnabledCustomResources(c)
+	return b.internal.ReplaceEnabledCustomResources(c)
 }
 
 // WithNamespaces sets the namespaces property of a Builder.
@@ -145,6 +141,31 @@ func (b *Builder) WithCustomResourceStoreFactories(fs ...customresource.Registry
 // Returns metric writers.
 func (b *Builder) Build() metricsstore.MetricsWriterList {
 	return b.internal.Build()
+}
+
+// BeginConfiguration stages a serialized handler configuration update.
+func (b *Builder) BeginConfiguration() func(bool) ksmtypes.FilterChanges {
+	return b.internal.BeginConfiguration()
+}
+
+// ResourceVersions identifies the settings used by each namespace watch.
+func (b *Builder) ResourceVersions(name string) (uint64, uint64) {
+	return b.internal.ResourceVersions(name)
+}
+
+// BeginResources starts a build with independently replaceable resources.
+func (b *Builder) BeginResources() []string {
+	return b.internal.BeginResources()
+}
+
+// BuildResource starts the named resource and returns its sync wait.
+func (b *Builder) BuildResource(name string, subset []string, lifetime func() (context.Context, context.CancelFunc)) ([]ksmtypes.NamespaceStores, func(context.Context) error) {
+	return b.internal.BuildResource(name, subset, lifetime)
+}
+
+// WaitForStoresSync waits until each reflector has listed or stopped.
+func (b *Builder) WaitForStoresSync(ctx context.Context, timeout time.Duration) error {
+	return b.internal.WaitForStoresSync(ctx, timeout)
 }
 
 // BuildStores initializes and registers all enabled stores.

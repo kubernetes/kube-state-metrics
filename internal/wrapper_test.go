@@ -84,6 +84,7 @@ func TestLoadConfigFile(t *testing.T) {
 		{name: "unknown key", config: "prot: 9090\n", wantErr: true},
 		{name: "removed key", config: "custom_resource_config_file: /etc/ksm/removed.yaml\n", wantErr: true},
 		// Decodes, but the run would serve nothing with it.
+		{name: "negative store sync timeout", config: "store_sync_timeout: -1s\n", wantErr: true},
 		{name: "invalid value", config: "total_shards: 0\n", wantErr: true},
 		{name: "shard out of range", config: "shard: 2\ntotal_shards: 2\n", wantErr: true},
 		// The file's resources replace configmaps from the command line, so

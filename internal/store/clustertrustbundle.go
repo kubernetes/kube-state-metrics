@@ -233,13 +233,14 @@ func wrapClusterTrustBundleFunc(f func(*certv1.ClusterTrustBundle) *metric.Famil
 	}
 }
 
-func createClusterTrustBundleListWatch(kubeClient clientset.Interface, _ string, _ string) cache.ListerWatcher {
+func createClusterTrustBundleListWatch(ctx context.Context, kubeClient clientset.Interface, _ string, _ string) cache.ListerWatcher {
+	listCtx := ListWatchContext(ctx)
 	return &cache.ListWatch{
 		ListFunc: func(opts metav1.ListOptions) (runtime.Object, error) {
-			return kubeClient.CertificatesV1().ClusterTrustBundles().List(context.TODO(), opts)
+			return kubeClient.CertificatesV1().ClusterTrustBundles().List(listCtx, opts)
 		},
 		WatchFunc: func(opts metav1.ListOptions) (watch.Interface, error) {
-			return kubeClient.CertificatesV1().ClusterTrustBundles().Watch(context.TODO(), opts)
+			return kubeClient.CertificatesV1().ClusterTrustBundles().Watch(listCtx, opts)
 		},
 	}
 }

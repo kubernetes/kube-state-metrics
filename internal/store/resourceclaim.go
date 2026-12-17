@@ -182,15 +182,16 @@ func wrapResourceClaimFunc(f func(*resourcev1.ResourceClaim) *metric.Family) fun
 	}
 }
 
-func createResourceClaimListWatch(kubeClient clientset.Interface, ns string, fieldSelector string) cache.ListerWatcher {
+func createResourceClaimListWatch(ctx context.Context, kubeClient clientset.Interface, ns string, fieldSelector string) cache.ListerWatcher {
+	listCtx := ListWatchContext(ctx)
 	return &cache.ListWatch{
 		ListFunc: func(opts metav1.ListOptions) (runtime.Object, error) {
 			opts.FieldSelector = fieldSelector
-			return kubeClient.ResourceV1().ResourceClaims(ns).List(context.TODO(), opts)
+			return kubeClient.ResourceV1().ResourceClaims(ns).List(listCtx, opts)
 		},
 		WatchFunc: func(opts metav1.ListOptions) (watch.Interface, error) {
 			opts.FieldSelector = fieldSelector
-			return kubeClient.ResourceV1().ResourceClaims(ns).Watch(context.TODO(), opts)
+			return kubeClient.ResourceV1().ResourceClaims(ns).Watch(listCtx, opts)
 		},
 	}
 }

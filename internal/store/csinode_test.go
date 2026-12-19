@@ -26,10 +26,10 @@ import (
 
 func TestCSINodeStore(t *testing.T) {
 	const metadata = `
-		# HELP kube_csinode_allocatable_volumes Maximum number of unique volumes supported by a CSI driver on a node.
-		# HELP kube_csinode_info Information about a CSI driver registered on a node.
-		# TYPE kube_csinode_allocatable_volumes gauge
-		# TYPE kube_csinode_info gauge
+		# HELP kube_csinode_driver_allocatable_volumes Maximum number of unique volumes supported by a CSI driver on a node.
+		# HELP kube_csinode_driver_info Information about a CSI driver registered on a node.
+		# TYPE kube_csinode_driver_allocatable_volumes gauge
+		# TYPE kube_csinode_driver_info gauge
 	`
 	limit, zero := int32(25), int32(0)
 
@@ -47,12 +47,12 @@ func TestCSINodeStore(t *testing.T) {
 				}},
 			},
 			Want: metadata + `
-				kube_csinode_allocatable_volumes{driver="limited.csi",node="worker-01"} 25
-				kube_csinode_allocatable_volumes{driver="zero.csi",node="worker-01"} 0
-				kube_csinode_info{driver="limited.csi",node="worker-01"} 1
-				kube_csinode_info{driver="no-allocatable.csi",node="worker-01"} 1
-				kube_csinode_info{driver="no-count.csi",node="worker-01"} 1
-				kube_csinode_info{driver="zero.csi",node="worker-01"} 1
+				kube_csinode_driver_allocatable_volumes{driver="limited.csi",node="worker-01"} 25
+				kube_csinode_driver_allocatable_volumes{driver="zero.csi",node="worker-01"} 0
+				kube_csinode_driver_info{driver="limited.csi",node="worker-01"} 1
+				kube_csinode_driver_info{driver="no-allocatable.csi",node="worker-01"} 1
+				kube_csinode_driver_info{driver="no-count.csi",node="worker-01"} 1
+				kube_csinode_driver_info{driver="zero.csi",node="worker-01"} 1
 			`,
 		},
 		{

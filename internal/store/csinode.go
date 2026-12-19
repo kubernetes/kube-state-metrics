@@ -36,7 +36,7 @@ var (
 
 	csiNodeMetricFamilies = []generator.FamilyGenerator{
 		*generator.NewFamilyGeneratorWithStability(
-			"kube_csinode_info",
+			"kube_csinode_driver_info",
 			"Information about a CSI driver registered on a node.",
 			metric.Gauge,
 			basemetrics.ALPHA,
@@ -54,7 +54,7 @@ var (
 			}),
 		),
 		*generator.NewFamilyGeneratorWithStability(
-			"kube_csinode_allocatable_volumes",
+			"kube_csinode_driver_allocatable_volumes",
 			"Maximum number of unique volumes supported by a CSI driver on a node.",
 			metric.Gauge,
 			basemetrics.ALPHA,

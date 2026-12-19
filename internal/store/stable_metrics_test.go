@@ -134,7 +134,7 @@ func collectStableMetrics(t *testing.T) []stableMetricEntry {
 	all = append(all, clusterRoleBindingMetricFamilies(empty, empty)...)
 	all = append(all, configMapMetricFamilies(empty, empty)...)
 	all = append(all, cronJobMetricFamilies(empty, empty)...)
-	all = append(all, csiNodeMetricFamilies...)
+	all = append(all, csiNodeMetricFamilies(empty, empty)...)
 	all = append(all, daemonSetMetricFamilies(empty, empty)...)
 	all = append(all, deploymentMetricFamilies(empty, empty)...)
 	all = append(all, endpointMetricFamilies(empty, empty)...)

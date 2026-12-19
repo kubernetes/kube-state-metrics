@@ -32,9 +32,59 @@ import (
 )
 
 var (
+	descCSINodeAnnotationsName     = "kube_csinode_annotations"
+	descCSINodeAnnotationsHelp     = "Kubernetes annotations converted to Prometheus labels."
+	descCSINodeLabelsName          = "kube_csinode_labels"
+	descCSINodeLabelsHelp          = "Kubernetes labels converted to Prometheus labels."
 	descCSINodeLabelsDefaultLabels = []string{"node"}
+)
 
-	csiNodeMetricFamilies = []generator.FamilyGenerator{
+func csiNodeMetricFamilies(allowAnnotationsList, allowLabelsList []string) []generator.FamilyGenerator {
+	return []generator.FamilyGenerator{
+		*generator.NewFamilyGeneratorWithStability(
+			descCSINodeAnnotationsName,
+			descCSINodeAnnotationsHelp,
+			metric.Gauge,
+			basemetrics.ALPHA,
+			"",
+			wrapCSINodeFunc(func(n *storagev1.CSINode) *metric.Family {
+				if len(allowAnnotationsList) == 0 {
+					return &metric.Family{}
+				}
+				annotationKeys, annotationValues := createPrometheusLabelKeysValues("annotation", n.Annotations, allowAnnotationsList)
+				return &metric.Family{
+					Metrics: []*metric.Metric{
+						{
+							LabelKeys:   annotationKeys,
+							LabelValues: annotationValues,
+							Value:       1,
+						},
+					},
+				}
+			}),
+		),
+		*generator.NewFamilyGeneratorWithStability(
+			descCSINodeLabelsName,
+			descCSINodeLabelsHelp,
+			metric.Gauge,
+			basemetrics.ALPHA,
+			"",
+			wrapCSINodeFunc(func(n *storagev1.CSINode) *metric.Family {
+				if len(allowLabelsList) == 0 {
+					return &metric.Family{}
+				}
+				labelKeys, labelValues := createPrometheusLabelKeysValues("label", n.Labels, allowLabelsList)
+				return &metric.Family{
+					Metrics: []*metric.Metric{
+						{
+							LabelKeys:   labelKeys,
+							LabelValues: labelValues,
+							Value:       1,
+						},
+					},
+				}
+			}),
+		),
 		*generator.NewFamilyGeneratorWithStability(
 			"kube_csinode_created",
 			"Unix creation timestamp",
@@ -91,7 +141,7 @@ var (
 			}),
 		),
 	}
-)
+}
 
 func wrapCSINodeFunc(f func(*storagev1.CSINode) *metric.Family) func(any) *metric.Family {
 	return func(obj any) *metric.Family {

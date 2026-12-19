@@ -603,7 +603,7 @@ func (b *Builder) buildValidatingWebhookConfigurationStores() []cache.Store {
 }
 
 func (b *Builder) buildCSINodeStores() []cache.Store {
-	return b.buildClusterScopedStores(csiNodeMetricFamilies, &storagev1.CSINode{}, createCSINodeListWatch, b.useAPIServerCache, b.objectLimit)
+	return b.buildClusterScopedStores(csiNodeMetricFamilies(b.allowAnnotationsList["csinodes"], b.allowLabelsList["csinodes"]), &storagev1.CSINode{}, createCSINodeListWatch, b.useAPIServerCache, b.objectLimit)
 }
 
 func (b *Builder) buildVolumeAttachmentStores() []cache.Store {

@@ -28,12 +28,16 @@ import (
 
 func TestCSINodeStore(t *testing.T) {
 	const metadata = `
+		# HELP kube_csinode_annotations Kubernetes annotations converted to Prometheus labels.
 		# HELP kube_csinode_created Unix creation timestamp
 		# HELP kube_csinode_driver_allocatable_volumes Maximum number of unique volumes supported by a CSI driver on a node.
 		# HELP kube_csinode_driver_info Information about a CSI driver registered on a node.
+		# HELP kube_csinode_labels Kubernetes labels converted to Prometheus labels.
+		# TYPE kube_csinode_annotations gauge
 		# TYPE kube_csinode_created gauge
 		# TYPE kube_csinode_driver_allocatable_volumes gauge
 		# TYPE kube_csinode_driver_info gauge
+		# TYPE kube_csinode_labels gauge
 	`
 	limit, zero := int32(25), int32(0)
 
@@ -69,11 +73,29 @@ func TestCSINodeStore(t *testing.T) {
 				kube_csinode_created{node="worker-02"} 1.5e+09
 			`,
 		},
+		{
+			// Only allowed annotations and labels are reported.
+			AllowAnnotationsList: []string{"storage.alpha.kubernetes.io/migrated-plugins"},
+			AllowLabelsList:      []string{"team"},
+			Obj: &storagev1.CSINode{
+				Name: "worker-03",
+				Annotations: map[string]string{
+					"storage.alpha.kubernetes.io/migrated-plugins": "kubernetes.io/aws-ebs",
+					"other": "ignored",
+				},
+				Labels: map[string]string{"team": "storage", "other": "ignored"},
+			},
+			Want: metadata + `
+				kube_csinode_annotations{annotation_storage_alpha_kubernetes_io_migrated_plugins="kubernetes.io/aws-ebs",node="worker-03"} 1
+				kube_csinode_labels{label_team="storage",node="worker-03"} 1
+			`,
+		},
 	}
 	for i, c := range cases {
-		c.Func = generator.ComposeMetricGenFuncs(csiNodeMetricFamilies)
-		c.Headers = generator.ExtractMetricFamilyHeaders(csiNodeMetricFamilies)
-		c.FamilyGens = csiNodeMetricFamilies
+		families := csiNodeMetricFamilies(c.AllowAnnotationsList, c.AllowLabelsList)
+		c.Func = generator.ComposeMetricGenFuncs(families)
+		c.Headers = generator.ExtractMetricFamilyHeaders(families)
+		c.FamilyGens = families
 		if err := c.run(); err != nil {
 			t.Errorf("unexpected collecting result in %dth run:\n%s", i, err)
 		}

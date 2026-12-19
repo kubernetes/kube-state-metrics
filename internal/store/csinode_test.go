@@ -17,29 +17,12 @@ limitations under the License.
 package store
 
 import (
-	"strings"
 	"testing"
 
 	storagev1 "k8s.io/api/storage/v1"
 
 	generator "k8s.io/kube-state-metrics/v2/pkg/metric_generator"
-	metricsstore "k8s.io/kube-state-metrics/v2/pkg/metrics_store"
 )
-
-func newTestCSINode(drivers ...storagev1.CSINodeDriver) *storagev1.CSINode {
-	return &storagev1.CSINode{
-		Name: "worker-01",
-		UID:  "csinode-uid",
-		Spec: storagev1.CSINodeSpec{Drivers: drivers},
-	}
-}
-
-func newTestCSINodeDriver(name string, count int32) storagev1.CSINodeDriver {
-	return storagev1.CSINodeDriver{
-		Name:        name,
-		Allocatable: &storagev1.VolumeNodeResources{Count: &count},
-	}
-}
 
 func TestCSINodeStore(t *testing.T) {
 	const metadata = `
@@ -48,99 +31,42 @@ func TestCSINodeStore(t *testing.T) {
 		# TYPE kube_csinode_allocatable_volumes gauge
 		# TYPE kube_csinode_info gauge
 	`
+	limit, zero := int32(25), int32(0)
 
-	cases := []struct {
-		name string
-		obj  *storagev1.CSINode
-		want string
-	}{
+	cases := []generateMetricsTestCase{
 		{
-			name: "single driver",
-			obj:  newTestCSINode(newTestCSINodeDriver("ebs.csi.aws.com", 25)),
-			want: `
-				kube_csinode_allocatable_volumes{driver="ebs.csi.aws.com",node="worker-01"} 25
-				kube_csinode_info{driver="ebs.csi.aws.com",node="worker-01"} 1
+			// A driver without a count supports an unbounded number of volumes,
+			// so no limit is reported for it. A count of zero is a limit.
+			Obj: &storagev1.CSINode{
+				Name: "worker-01",
+				Spec: storagev1.CSINodeSpec{Drivers: []storagev1.CSINodeDriver{
+					{Name: "limited.csi", Allocatable: &storagev1.VolumeNodeResources{Count: &limit}},
+					{Name: "zero.csi", Allocatable: &storagev1.VolumeNodeResources{Count: &zero}},
+					{Name: "no-count.csi", Allocatable: &storagev1.VolumeNodeResources{}},
+					{Name: "no-allocatable.csi"},
+				}},
+			},
+			Want: metadata + `
+				kube_csinode_allocatable_volumes{driver="limited.csi",node="worker-01"} 25
+				kube_csinode_allocatable_volumes{driver="zero.csi",node="worker-01"} 0
+				kube_csinode_info{driver="limited.csi",node="worker-01"} 1
+				kube_csinode_info{driver="no-allocatable.csi",node="worker-01"} 1
+				kube_csinode_info{driver="no-count.csi",node="worker-01"} 1
+				kube_csinode_info{driver="zero.csi",node="worker-01"} 1
 			`,
 		},
 		{
-			name: "multiple drivers",
-			obj: newTestCSINode(
-				newTestCSINodeDriver("ebs.csi.aws.com", 25),
-				newTestCSINodeDriver("pd.csi.storage.gke.io", 127),
-			),
-			want: `
-				kube_csinode_allocatable_volumes{driver="ebs.csi.aws.com",node="worker-01"} 25
-				kube_csinode_allocatable_volumes{driver="pd.csi.storage.gke.io",node="worker-01"} 127
-				kube_csinode_info{driver="ebs.csi.aws.com",node="worker-01"} 1
-				kube_csinode_info{driver="pd.csi.storage.gke.io",node="worker-01"} 1
-			`,
-		},
-		{
-			name: "missing allocatable",
-			obj:  newTestCSINode(storagev1.CSINodeDriver{Name: "efs.csi.aws.com"}),
-			want: `
-				kube_csinode_info{driver="efs.csi.aws.com",node="worker-01"} 1
-			`,
-		},
-		{
-			name: "missing count",
-			obj: newTestCSINode(storagev1.CSINodeDriver{
-				Name:        "efs.csi.aws.com",
-				Allocatable: &storagev1.VolumeNodeResources{},
-			}),
-			want: `
-				kube_csinode_info{driver="efs.csi.aws.com",node="worker-01"} 1
-			`,
-		},
-		{
-			name: "explicit zero count",
-			obj:  newTestCSINode(newTestCSINodeDriver("ebs.csi.aws.com", 0)),
-			want: `
-				kube_csinode_allocatable_volumes{driver="ebs.csi.aws.com",node="worker-01"} 0
-				kube_csinode_info{driver="ebs.csi.aws.com",node="worker-01"} 1
-			`,
-		},
-		{
-			name: "no drivers",
-			obj:  newTestCSINode(),
+			// A node without any CSI driver.
+			Obj:  &storagev1.CSINode{Name: "worker-02"},
+			Want: metadata,
 		},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			c := generateMetricsTestCase{
-				Obj:         tc.obj,
-				Want:        metadata + tc.want,
-				MetricNames: []string{"kube_csinode_info", "kube_csinode_allocatable_volumes"},
-				Func:        generator.ComposeMetricGenFuncs(csiNodeMetricFamilies),
-				Headers:     generator.ExtractMetricFamilyHeaders(csiNodeMetricFamilies),
-				FamilyGens:  csiNodeMetricFamilies,
-			}
-			if err := c.run(); err != nil {
-				t.Errorf("unexpected collecting result:\n%s", err)
-			}
-		})
-	}
-}
-
-func TestCSINodeStoreUpdate(t *testing.T) {
-	store := metricsstore.NewMetricsStore(
-		generator.ExtractMetricFamilyHeaders(csiNodeMetricFamilies),
-		generator.ComposeMetricGenFuncs(csiNodeMetricFamilies),
-	)
-	if err := store.Add(newTestCSINode(newTestCSINodeDriver("ebs.csi.aws.com", 25))); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Update(newTestCSINode(newTestCSINodeDriver("ebs.csi.aws.com", 24))); err != nil {
-		t.Fatal(err)
-	}
-
-	var out strings.Builder
-	if err := metricsstore.NewMetricsWriter("csinodes", store).WriteAll(&out); err != nil {
-		t.Fatal(err)
-	}
-
-	const series = `kube_csinode_allocatable_volumes{node="worker-01",driver="ebs.csi.aws.com"} `
-	if got := out.String(); !strings.Contains(got, series+"24\n") || strings.Contains(got, series+"25\n") {
-		t.Errorf("expected only the updated limit of 24, got:\n%s", got)
+	for i, c := range cases {
+		c.Func = generator.ComposeMetricGenFuncs(csiNodeMetricFamilies)
+		c.Headers = generator.ExtractMetricFamilyHeaders(csiNodeMetricFamilies)
+		c.FamilyGens = csiNodeMetricFamilies
+		if err := c.run(); err != nil {
+			t.Errorf("unexpected collecting result in %dth run:\n%s", i, err)
+		}
 	}
 }

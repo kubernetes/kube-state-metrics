@@ -18,16 +18,20 @@ package store
 
 import (
 	"testing"
+	"time"
 
 	storagev1 "k8s.io/api/storage/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	generator "k8s.io/kube-state-metrics/v2/pkg/metric_generator"
 )
 
 func TestCSINodeStore(t *testing.T) {
 	const metadata = `
+		# HELP kube_csinode_created Unix creation timestamp
 		# HELP kube_csinode_driver_allocatable_volumes Maximum number of unique volumes supported by a CSI driver on a node.
 		# HELP kube_csinode_driver_info Information about a CSI driver registered on a node.
+		# TYPE kube_csinode_created gauge
 		# TYPE kube_csinode_driver_allocatable_volumes gauge
 		# TYPE kube_csinode_driver_info gauge
 	`
@@ -57,8 +61,13 @@ func TestCSINodeStore(t *testing.T) {
 		},
 		{
 			// A node without any CSI driver.
-			Obj:  &storagev1.CSINode{Name: "worker-02"},
-			Want: metadata,
+			Obj: &storagev1.CSINode{
+				Name:              "worker-02",
+				CreationTimestamp: metav1.Time{Time: time.Unix(1500000000, 0)},
+			},
+			Want: metadata + `
+				kube_csinode_created{node="worker-02"} 1.5e+09
+			`,
 		},
 	}
 	for i, c := range cases {

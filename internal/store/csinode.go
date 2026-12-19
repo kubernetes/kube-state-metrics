@@ -36,6 +36,22 @@ var (
 
 	csiNodeMetricFamilies = []generator.FamilyGenerator{
 		*generator.NewFamilyGeneratorWithStability(
+			"kube_csinode_created",
+			"Unix creation timestamp",
+			metric.Gauge,
+			basemetrics.ALPHA,
+			"",
+			wrapCSINodeFunc(func(n *storagev1.CSINode) *metric.Family {
+				ms := []*metric.Metric{}
+				if !n.CreationTimestamp.IsZero() {
+					ms = append(ms, &metric.Metric{
+						Value: float64(n.CreationTimestamp.Unix()),
+					})
+				}
+				return &metric.Family{Metrics: ms}
+			}),
+		),
+		*generator.NewFamilyGeneratorWithStability(
 			"kube_csinode_driver_info",
 			"Information about a CSI driver registered on a node.",
 			metric.Gauge,

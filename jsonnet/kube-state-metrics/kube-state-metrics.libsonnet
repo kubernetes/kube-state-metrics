@@ -126,6 +126,7 @@
       {
         apiGroups: ['storage.k8s.io'],
         resources: [
+          'csinodes',
           'storageclasses',
           'volumeattachments',
           'volumeattributesclasses',

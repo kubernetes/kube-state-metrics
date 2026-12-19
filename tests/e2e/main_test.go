@@ -283,6 +283,7 @@ func TestDefaultCollectorMetricsAvailable(t *testing.T) {
 		"clusterrole":           true,
 		"clusterrolebinding":    true,
 		"clustertrustbundle":    true,
+		"csinode":               true,
 		"deviceclass":           true,
 		"devicetaintrule":       true,
 		"endpoint":              true,

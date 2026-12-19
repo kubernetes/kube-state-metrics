@@ -2491,6 +2491,133 @@ func TestPodStore(t *testing.T) {
 				"kube_pod_init_container_status_last_terminated_timestamp",
 			},
 		},
+		{
+			// Container status resource metrics (status.containerStatuses[*].resources)
+			// report what the kubelet applied to running containers, separately
+			// from the spec: here container1's CPU request is being resized from
+			// the applied 200m to the 100m in its spec. The kubelet reports a
+			// container that is not running with its allocated resources, as for
+			// the completed init container and the terminated container2, which
+			// get no series. The sidecar is an init container that keeps running.
+			Obj: &v1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "pod-resize",
+					Namespace: "ns1",
+					UID:       "uid-resize",
+				},
+				Spec: v1.PodSpec{
+					NodeName: "node1",
+					InitContainers: []v1.Container{
+						{
+							Name:      "init",
+							Resources: v1.ResourceRequirements{Requests: v1.ResourceList{v1.ResourceCPU: resource.MustParse("10m")}},
+						},
+						{
+							Name: "sidecar",
+							Resources: v1.ResourceRequirements{
+								Requests: v1.ResourceList{v1.ResourceCPU: resource.MustParse("50m")},
+								Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("64Mi")},
+							},
+						},
+					},
+					Containers: []v1.Container{
+						{
+							Name: "container1",
+							Resources: v1.ResourceRequirements{
+								Requests: v1.ResourceList{
+									v1.ResourceCPU:    resource.MustParse("100m"),
+									v1.ResourceMemory: resource.MustParse("100Mi"),
+								},
+								Limits: v1.ResourceList{
+									v1.ResourceCPU:    resource.MustParse("400m"),
+									v1.ResourceMemory: resource.MustParse("200Mi"),
+								},
+							},
+						},
+						{
+							Name:      "container2",
+							Resources: v1.ResourceRequirements{Requests: v1.ResourceList{v1.ResourceCPU: resource.MustParse("20m")}},
+						},
+						{
+							Name:      "container3",
+							Resources: v1.ResourceRequirements{Requests: v1.ResourceList{v1.ResourceCPU: resource.MustParse("30m")}},
+						},
+					},
+				},
+				Status: v1.PodStatus{
+					InitContainerStatuses: []v1.ContainerStatus{
+						{
+							Name:      "init",
+							State:     v1.ContainerState{Terminated: &v1.ContainerStateTerminated{ExitCode: 0}},
+							Resources: &v1.ResourceRequirements{Requests: v1.ResourceList{v1.ResourceCPU: resource.MustParse("10m")}},
+						},
+						{
+							Name:  "sidecar",
+							State: v1.ContainerState{Running: &v1.ContainerStateRunning{}},
+							Resources: &v1.ResourceRequirements{
+								Requests: v1.ResourceList{v1.ResourceCPU: resource.MustParse("50m")},
+								Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("64Mi")},
+							},
+						},
+					},
+					ContainerStatuses: []v1.ContainerStatus{
+						{
+							Name:  "container1",
+							State: v1.ContainerState{Running: &v1.ContainerStateRunning{}},
+							Resources: &v1.ResourceRequirements{
+								Requests: v1.ResourceList{
+									v1.ResourceCPU:    resource.MustParse("200m"),
+									v1.ResourceMemory: resource.MustParse("100Mi"),
+								},
+								Limits: v1.ResourceList{
+									v1.ResourceCPU:    resource.MustParse("400m"),
+									v1.ResourceMemory: resource.MustParse("200Mi"),
+								},
+							},
+						},
+						{
+							Name:      "container2",
+							State:     v1.ContainerState{Terminated: &v1.ContainerStateTerminated{ExitCode: 0}},
+							Resources: &v1.ResourceRequirements{Requests: v1.ResourceList{v1.ResourceCPU: resource.MustParse("20m")}},
+						},
+						// A kubelet without in-place pod resize reports no resources.
+						{
+							Name:  "container3",
+							State: v1.ContainerState{Running: &v1.ContainerStateRunning{}},
+						},
+					},
+				},
+			},
+			Want: `
+				# HELP kube_pod_container_resource_requests [STABLE] The number of requested request resource by a container. It is recommended to use the kube_pod_resource_requests metric exposed by kube-scheduler instead, as it is more precise.
+				# HELP kube_pod_container_status_resource_limits The resource limits currently applied to the running container, as reported by the kubelet.
+				# HELP kube_pod_container_status_resource_requests The resource requests currently applied to the running container, as reported by the kubelet.
+				# HELP kube_pod_init_container_status_resource_limits The resource limits currently applied to the running init container, such as a sidecar, as reported by the kubelet.
+				# HELP kube_pod_init_container_status_resource_requests The resource requests currently applied to the running init container, such as a sidecar, as reported by the kubelet.
+				# TYPE kube_pod_container_resource_requests gauge
+				# TYPE kube_pod_container_status_resource_limits gauge
+				# TYPE kube_pod_container_status_resource_requests gauge
+				# TYPE kube_pod_init_container_status_resource_limits gauge
+				# TYPE kube_pod_init_container_status_resource_requests gauge
+				kube_pod_container_resource_requests{container="container1",namespace="ns1",node="node1",pod="pod-resize",resource="cpu",uid="uid-resize",unit="core"} 0.1
+				kube_pod_container_resource_requests{container="container1",namespace="ns1",node="node1",pod="pod-resize",resource="memory",uid="uid-resize",unit="byte"} 1.048576e+08
+				kube_pod_container_resource_requests{container="container2",namespace="ns1",node="node1",pod="pod-resize",resource="cpu",uid="uid-resize",unit="core"} 0.02
+				kube_pod_container_resource_requests{container="container3",namespace="ns1",node="node1",pod="pod-resize",resource="cpu",uid="uid-resize",unit="core"} 0.03
+				kube_pod_container_status_resource_limits{container="container1",namespace="ns1",node="node1",pod="pod-resize",resource="cpu",uid="uid-resize",unit="core"} 0.4
+				kube_pod_container_status_resource_limits{container="container1",namespace="ns1",node="node1",pod="pod-resize",resource="memory",uid="uid-resize",unit="byte"} 2.097152e+08
+				kube_pod_container_status_resource_requests{container="container1",namespace="ns1",node="node1",pod="pod-resize",resource="cpu",uid="uid-resize",unit="core"} 0.2
+				kube_pod_container_status_resource_requests{container="container1",namespace="ns1",node="node1",pod="pod-resize",resource="memory",uid="uid-resize",unit="byte"} 1.048576e+08
+				kube_pod_init_container_status_resource_limits{container="sidecar",namespace="ns1",pod="pod-resize",resource="memory",uid="uid-resize",unit="byte"} 6.7108864e+07
+				kube_pod_init_container_status_resource_requests{container="sidecar",namespace="ns1",pod="pod-resize",resource="cpu",uid="uid-resize",unit="core"} 0.05
+			`,
+			MetricNames: []string{
+				"kube_pod_container_resource_requests",
+				"kube_pod_container_status_resource_requests",
+				"kube_pod_container_status_resource_limits",
+				"kube_pod_init_container_status_resource_requests",
+				"kube_pod_init_container_status_resource_limits",
+			},
+		},
 	}
 
 	for i, c := range cases {
@@ -2597,12 +2724,33 @@ func BenchmarkPodStore(b *testing.B) {
 	f := generator.ComposeMetricGenFuncs(podMetricFamilies(nil, nil))
 	pod := benchmarkPod()
 
-	expectedFamilies := 60
+	expectedFamilies := 64
 	for n := 0; n < b.N; n++ {
 		families := f(pod)
 		if len(families) != expectedFamilies {
 			b.Fatalf("expected %d but got %v", expectedFamilies, len(families))
 		}
+	}
+}
+
+// BenchmarkPodStoreResources generates the families of a pod whose containers
+// set resources and whose kubelet reports them in the container status.
+func BenchmarkPodStoreResources(b *testing.B) {
+	b.ReportAllocs()
+
+	f := generator.ComposeMetricGenFuncs(podMetricFamilies(nil, nil))
+	pod := benchmarkPod()
+	resources := v1.ResourceRequirements{
+		Requests: v1.ResourceList{v1.ResourceCPU: resource.MustParse("100m"), v1.ResourceMemory: resource.MustParse("100Mi")},
+		Limits:   v1.ResourceList{v1.ResourceCPU: resource.MustParse("200m"), v1.ResourceMemory: resource.MustParse("200Mi")},
+	}
+	for i := range pod.Spec.Containers {
+		pod.Spec.Containers[i].Resources = resources
+		pod.Status.ContainerStatuses[i].Resources = &resources
+	}
+
+	for b.Loop() {
+		f(pod)
 	}
 }
 

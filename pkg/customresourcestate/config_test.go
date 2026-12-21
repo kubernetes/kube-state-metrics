@@ -62,3 +62,113 @@ func toPaths(m map[string]valuePath) map[string]string {
 	}
 	return out
 }
+
+func TestPluralizeKind(t *testing.T) {
+	cases := []struct {
+		kind string
+		want string
+	}{
+		// Standard Kubernetes and CRD kinds.
+		{kind: "Foo", want: "foos"},
+		{kind: "Pod", want: "pods"},
+		{kind: "Deployment", want: "deployments"},
+		{kind: "CronJob", want: "cronjobs"},
+		{kind: "Service", want: "services"},
+		{kind: "Secret", want: "secrets"},
+		{kind: "ConfigMap", want: "configmaps"},
+		{kind: "Event", want: "events"},
+		{kind: "Node", want: "nodes"},
+		{kind: "PersistentVolumeClaim", want: "persistentvolumeclaims"},
+		{kind: "Quota", want: "quotas"},
+
+		// -ss, -us, -alias, -ch, -sh, -x, -z, and uppercase -S acronyms.
+		{kind: "Ingress", want: "ingresses"},
+		{kind: "StorageClass", want: "storageclasses"},
+		{kind: "Status", want: "statuses"},
+		{kind: "ComponentStatus", want: "componentstatuses"},
+		{kind: "Prometheus", want: "prometheuses"},
+		{kind: "Alias", want: "aliases"},
+		{kind: "DNSAlias", want: "dnsaliases"},
+		{kind: "Batch", want: "batches"},
+		{kind: "Mesh", want: "meshes"},
+		{kind: "Box", want: "boxes"},
+		{kind: "Prefix", want: "prefixes"},
+		{kind: "Buzz", want: "buzzes"},
+		{kind: "Topaz", want: "topazes"},
+		{kind: "DNS", want: "dnses"},
+		{kind: "TLS", want: "tlses"},
+
+		// -sis -> -ses.
+		{kind: "Analysis", want: "analyses"},
+		{kind: "TrafficAnalysis", want: "trafficanalyses"},
+		{kind: "Basis", want: "bases"},
+
+		// Trailing y (consonant + y vs vowel + y vs single character).
+		{kind: "NetworkPolicy", want: "networkpolicies"},
+		{kind: "ServiceEntry", want: "serviceentries"},
+		{kind: "Proxy", want: "proxies"},
+		{kind: "Gateway", want: "gateways"},
+		{kind: "Key", want: "keys"},
+		{kind: "Y", want: "ys"},
+
+		// Already-plural and uncountable kinds.
+		{kind: "Endpoints", want: "endpoints"},
+		{kind: "CustomEndpoints", want: "customendpoints"},
+		{kind: "ENDPOINTS", want: "endpoints"},
+		{kind: "Series", want: "series"},
+		{kind: "TimeSeries", want: "timeseries"},
+		{kind: "Species", want: "species"},
+		{kind: "Chassis", want: "chassis"},
+		{kind: "APIVersions", want: "apiversions"},
+		{kind: "PodMetrics", want: "podmetrics"},
+
+		// Handled irregulars and intentional regular fallback (use resourcePlural for Latin irregulars).
+		{kind: "Person", want: "people"},
+		{kind: "Child", want: "children"},
+		{kind: "Index", want: "indexes"},
+		{kind: "Matrix", want: "matrixes"},
+
+		// Empty input.
+		{kind: "", want: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.kind, func(t *testing.T) {
+			assert.Equal(t, tc.want, pluralizeKind(tc.kind))
+		})
+	}
+
+	r := Resource{GroupVersionKind: GroupVersionKind{Kind: "NetworkPolicy"}}
+	assert.Equal(t, "networkpolicies", r.GetResourceName())
+
+	r.ResourcePlural = "custompolicies"
+	assert.Equal(t, "custompolicies", r.GetResourceName())
+
+	irregular := Resource{
+		GroupVersionKind: GroupVersionKind{Kind: "Index"},
+		ResourcePlural:   "indices",
+	}
+	assert.Equal(t, "indices", irregular.GetResourceName())
+}
+
+var benchResourceNameSink string
+
+func BenchmarkGetResourceName(b *testing.B) {
+	resources := []Resource{
+		{GroupVersionKind: GroupVersionKind{Kind: "Pod"}},
+		{GroupVersionKind: GroupVersionKind{Kind: "Deployment"}},
+		{GroupVersionKind: GroupVersionKind{Kind: "Ingress"}},
+		{GroupVersionKind: GroupVersionKind{Kind: "Status"}},
+		{GroupVersionKind: GroupVersionKind{Kind: "NetworkPolicy"}},
+		{GroupVersionKind: GroupVersionKind{Kind: "Gateway"}},
+		{GroupVersionKind: GroupVersionKind{Kind: "Endpoints"}},
+		{GroupVersionKind: GroupVersionKind{Kind: "StorageClass"}},
+		{GroupVersionKind: GroupVersionKind{Kind: "Analysis"}},
+		{GroupVersionKind: GroupVersionKind{Kind: "PersistentVolumeClaim"}},
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		for _, r := range resources {
+			benchResourceNameSink = r.GetResourceName()
+		}
+	}
+}

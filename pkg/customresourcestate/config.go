@@ -21,14 +21,12 @@ import (
 	"maps"
 	"strings"
 
-	"k8s.io/kube-state-metrics/v2/pkg/metric"
-
-	"github.com/gobuffalo/flect"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/klog/v2"
 
 	"k8s.io/kube-state-metrics/v2/internal/discovery"
 	"k8s.io/kube-state-metrics/v2/pkg/customresource"
+	"k8s.io/kube-state-metrics/v2/pkg/metric"
 	"k8s.io/kube-state-metrics/v2/pkg/util"
 )
 
@@ -69,7 +67,7 @@ type Resource struct {
 	// GroupVersionKind of the custom resource to be monitored.
 	GroupVersionKind GroupVersionKind `yaml:"groupVersionKind" json:"groupVersionKind"`
 
-	// ResourcePlural sets the plural name of the resource. Defaults to the plural version of the Kind according to flect.Pluralize.
+	// ResourcePlural sets the plural name of the resource. Defaults to the lowercase pluralized form of the Kind.
 	ResourcePlural string `yaml:"resourcePlural" json:"resourcePlural"`
 
 	// Metrics are the custom resource fields to be collected.
@@ -93,8 +91,49 @@ func (r Resource) GetResourceName() string {
 		klog.InfoS("Using custom resource plural", "resource", r.GroupVersionKind.String(), "plural", r.ResourcePlural)
 		return r.ResourcePlural
 	}
-	// kubebuilder default:
-	return strings.ToLower(flect.Pluralize(r.GroupVersionKind.Kind))
+	return pluralizeKind(r.GroupVersionKind.Kind)
+}
+
+// pluralizeKind returns the lowercase plural form of a Kubernetes resource Kind
+// using standard English pluralization rules for common resource names.
+// Callers needing an irregular plural can set Resource.ResourcePlural explicitly.
+func pluralizeKind(kind string) string {
+	if kind == "" {
+		return ""
+	}
+	lower := strings.ToLower(kind)
+	switch {
+	case strings.HasSuffix(lower, "endpoints"),
+		strings.HasSuffix(lower, "series"),
+		strings.HasSuffix(lower, "species"),
+		strings.HasSuffix(lower, "chassis"):
+		return lower
+	case lower == "person":
+		return "people"
+	case lower == "child":
+		return "children"
+	case strings.HasSuffix(lower, "sis"):
+		return lower[:len(lower)-2] + "es"
+	case strings.HasSuffix(lower, "ss"),
+		strings.HasSuffix(lower, "us"),
+		strings.HasSuffix(lower, "alias"),
+		strings.HasSuffix(lower, "x"),
+		strings.HasSuffix(lower, "z"),
+		strings.HasSuffix(lower, "ch"),
+		strings.HasSuffix(lower, "sh"),
+		strings.HasSuffix(kind, "S"):
+		return lower + "es"
+	case strings.HasSuffix(lower, "s"):
+		return lower
+	}
+	if n := len(lower); n > 1 && lower[n-1] == 'y' {
+		switch lower[n-2] {
+		case 'a', 'e', 'i', 'o', 'u':
+		default:
+			return lower[:n-1] + "ies"
+		}
+	}
+	return lower + "s"
 }
 
 // GroupVersionKind is the Kubernetes group, version, and kind of a resource.

@@ -86,7 +86,7 @@ Generally, it is recommended to use the latest release of kube-state-metrics. If
 | **v2.19.0**        | v1.35                        |
 | **v2.20.0**        | v1.36                        |
 | **v2.21.0**        | v1.37                        |
-| **main**           | v1.37                        |
+| **main**           | v1.38                        |
 
 #### Resource group version compatibility
 

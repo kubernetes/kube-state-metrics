@@ -63,6 +63,7 @@ func nodeMetricFamilies(allowAnnotationsList, allowLabelsList []string) []genera
 		createNodeSpecTaintFamilyGenerator(),
 		createNodeSpecUnschedulableFamilyGenerator(),
 		createNodeStatusAllocatableFamilyGenerator(),
+		createNodeStatusBootIDFamilyGenerator(),
 		createNodeStatusCapacityFamilyGenerator(),
 		createNodeStatusConditionFamilyGenerator(),
 		createNodeStateAddressFamilyGenerator(),
@@ -439,6 +440,34 @@ func createNodeStatusAllocatableFamilyGenerator() generator.FamilyGenerator {
 
 			for _, m := range ms {
 				m.LabelKeys = labels
+			}
+
+			return &metric.Family{
+				Metrics: ms,
+			}
+		}),
+	)
+}
+
+func createNodeStatusBootIDFamilyGenerator() generator.FamilyGenerator {
+	labels := []string{"boot_id"}
+
+	return *generator.NewFamilyGeneratorWithLabels(
+		"kube_node_status_boot_id",
+		"The boot ID of a cluster node.",
+		metric.Gauge,
+		basemetrics.ALPHA,
+		"",
+		wrapNodeDefaultLabels(labels),
+		wrapNodeFunc(func(n *v1.Node) *metric.Family {
+			ms := []*metric.Metric{}
+
+			if n.Status.NodeInfo.BootID != "" {
+				ms = append(ms, &metric.Metric{
+					LabelKeys:   labels,
+					LabelValues: []string{n.Status.NodeInfo.BootID},
+					Value:       1,
+				})
 			}
 
 			return &metric.Family{

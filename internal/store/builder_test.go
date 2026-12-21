@@ -29,12 +29,19 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	k8swatch "k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/cache"
 
 	"k8s.io/kube-state-metrics/v2/pkg/allowdenylist"
+	"k8s.io/kube-state-metrics/v2/pkg/customresource"
 	"k8s.io/kube-state-metrics/v2/pkg/metric"
+	generator "k8s.io/kube-state-metrics/v2/pkg/metric_generator"
 	metricsstore "k8s.io/kube-state-metrics/v2/pkg/metrics_store"
 	"k8s.io/kube-state-metrics/v2/pkg/options"
 )
@@ -349,6 +356,114 @@ func TestClusterScopedStoresNotDuplicatedPerNamespace(t *testing.T) {
 
 	if got := len(b.buildPodStores()); got != 3 {
 		t.Errorf("namespaced pod stores across 3 namespaces: got %d, want 3", got)
+	}
+}
+
+type listWatchCall struct {
+	ns            string
+	fieldSelector string
+}
+
+// recordingFactory is a custom resource factory that records how its
+// ListWatch is called.
+type recordingFactory struct {
+	clusterScoped bool
+	calls         []listWatchCall
+}
+
+var _ customresource.ClusterScopedRegistryFactory = &recordingFactory{}
+
+func (f *recordingFactory) Name() string                                        { return "foos" }
+func (f *recordingFactory) CreateClient(*rest.Config) (any, error)              { return nil, nil }
+func (f *recordingFactory) MetricFamilyGenerators() []generator.FamilyGenerator { return nil }
+func (f *recordingFactory) IsClusterScoped() bool                               { return f.clusterScoped }
+
+func (f *recordingFactory) ExpectedType() any {
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(schema.GroupVersionKind{Group: "example.com", Version: "v1", Kind: "Foo"})
+	return u
+}
+
+func (f *recordingFactory) ListWatch(_ any, ns string, fieldSelector string) cache.ListerWatcher {
+	f.calls = append(f.calls, listWatchCall{ns: ns, fieldSelector: fieldSelector})
+	return &cache.ListWatch{
+		ListFunc: func(metav1.ListOptions) (runtime.Object, error) {
+			return &unstructured.UnstructuredList{}, nil
+		},
+		WatchFunc: func(metav1.ListOptions) (k8swatch.Interface, error) {
+			return k8swatch.NewFake(), nil
+		},
+	}
+}
+
+// A cluster-scoped custom resource gets one store across all namespaces, like
+// the built-in cluster-scoped resources, and is listed without the namespace
+// field selector that --namespaces-denylist produces: the API server rejects it
+// for cluster-scoped resources.
+func TestClusterScopedCustomResourceStores(t *testing.T) {
+	const gvr = "example.com/v1, Resource=foos"
+	const fieldSelector = "metadata.namespace!=kube-system"
+	t.Cleanup(func() {
+		availableStoresMu.Lock()
+		delete(availableStores, gvr)
+		availableStoresMu.Unlock()
+	})
+
+	l, err := allowdenylist.New(map[string]struct{}{}, map[string]struct{}{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	testcases := []struct {
+		desc          string
+		clusterScoped bool
+		want          []listWatchCall
+	}{
+		{
+			desc:          "cluster-scoped",
+			clusterScoped: true,
+			want:          []listWatchCall{{ns: v1.NamespaceAll, fieldSelector: ""}},
+		},
+		{
+			desc:          "namespaced",
+			clusterScoped: false,
+			want: []listWatchCall{
+				{ns: "ns1", fieldSelector: fieldSelector},
+				{ns: "ns2", fieldSelector: fieldSelector},
+				{ns: "ns3", fieldSelector: fieldSelector},
+			},
+		},
+	}
+	for _, tc := range testcases {
+		t.Run(tc.desc, func(t *testing.T) {
+			b := NewBuilder()
+			b.WithMetrics(prometheus.NewRegistry())
+			b.WithSharding(0, 1)
+			b.WithContext(t.Context())
+			b.WithNamespaces(options.NamespaceList{"ns1", "ns2", "ns3"})
+			b.WithFieldSelectorFilter(fieldSelector)
+			b.WithFamilyGeneratorFilter(l)
+			b.WithCustomResourceClients(map[string]any{gvr: struct{}{}})
+			b.WithGenerateCustomResourceStoresFunc(b.DefaultGenerateCustomResourceStoresFunc())
+			b.GetGVKStopChan = func(string) chan struct{} { return make(chan struct{}) }
+
+			f := &recordingFactory{clusterScoped: tc.clusterScoped}
+			b.WithCustomResourceStoreFactories(f)
+			build, ok := lookupStore(gvr)
+			if !ok {
+				t.Fatalf("no store registered for %s", gvr)
+			}
+
+			if got := len(build(b)); got != len(tc.want) {
+				t.Errorf("got %d stores, want %d", got, len(tc.want))
+			}
+			if !slices.Equal(f.calls, tc.want) {
+				t.Errorf("got ListWatch calls %+v, want %+v", f.calls, tc.want)
+			}
+			if !slices.Equal(b.namespaces, options.NamespaceList{"ns1", "ns2", "ns3"}) {
+				t.Errorf("namespaces were not restored: %v", b.namespaces)
+			}
+		})
 	}
 }
 

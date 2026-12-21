@@ -17,14 +17,18 @@ limitations under the License.
 package watch
 
 import (
+	"sync"
+
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/util/watchlist"
+	"k8s.io/klog/v2"
 )
 
 // ListWatchMetrics stores the pointers of kube_state_metrics_[list|watch]_total metrics.
@@ -88,6 +92,7 @@ type InstrumentedListerWatcher struct {
 	useAPIServerCache bool
 	limit             int64
 	client            any
+	forbiddenOnce     sync.Once
 }
 
 // NewInstrumentedListerWatcher returns a new InstrumentedListerWatcher.
@@ -132,6 +137,13 @@ func (i *InstrumentedListerWatcher) List(options metav1.ListOptions) (runtime.Ob
 
 	if err != nil {
 		i.metrics.ListRequestsTotal.WithLabelValues("error", i.resource).Inc()
+		if apierrors.IsForbidden(err) {
+			// The reflector retries a failed list forever and kube-state-metrics keeps
+			// running with no metrics for this resource, so say once what to change.
+			i.forbiddenOnce.Do(func() {
+				klog.ErrorS(err, "Not allowed to list the resource, no metrics are exported for it. With namespace-scoped RBAC (RoleBindings only), set --namespaces and leave cluster-scoped resources out of --resources", "resource", i.resource)
+			})
+		}
 		return nil, err
 	}
 

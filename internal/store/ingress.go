@@ -165,7 +165,8 @@ func ingressMetricFamilies(allowAnnotationsList, allowLabelsList []string) []gen
 			"",
 			wrapIngressDefaultLabels(pathLabelKeys),
 			wrapIngressFunc(func(i *networkingv1.Ingress) *metric.Family {
-				ms := []*metric.Metric{}
+				services := newSeriesDeduper(servicePathLabelKeys)
+				resources := newSeriesDeduper(resourcePathLabelKeys)
 				for _, rule := range i.Spec.Rules {
 					if rule.HTTP != nil {
 						for _, path := range rule.HTTP.Paths {
@@ -174,27 +175,19 @@ func ingressMetricFamilies(allowAnnotationsList, allowLabelsList []string) []gen
 								pathType = string(*path.PathType)
 							}
 							if path.Backend.Service != nil {
-								ms = append(ms, &metric.Metric{
-									LabelKeys:   servicePathLabelKeys,
-									LabelValues: []string{rule.Host, path.Path, pathType, path.Backend.Service.Name, ingressServicePort(path.Backend.Service.Port)},
-									Value:       1,
-								})
+								services.add([]string{rule.Host, path.Path, pathType, path.Backend.Service.Name, ingressServicePort(path.Backend.Service.Port)})
 							} else {
 								apiGroup := ""
 								if path.Backend.Resource.APIGroup != nil {
 									apiGroup = *path.Backend.Resource.APIGroup
 								}
-								ms = append(ms, &metric.Metric{
-									LabelKeys:   resourcePathLabelKeys,
-									LabelValues: []string{rule.Host, path.Path, pathType, apiGroup, path.Backend.Resource.Kind, path.Backend.Resource.Name},
-									Value:       1,
-								})
+								resources.add([]string{rule.Host, path.Path, pathType, apiGroup, path.Backend.Resource.Kind, path.Backend.Resource.Name})
 							}
 						}
 					}
 				}
 				return &metric.Family{
-					Metrics: ms,
+					Metrics: append(services.metrics, resources.metrics...),
 				}
 			}),
 		),
@@ -206,18 +199,14 @@ func ingressMetricFamilies(allowAnnotationsList, allowLabelsList []string) []gen
 			"",
 			wrapIngressDefaultLabels(tlsLabelKeys),
 			wrapIngressFunc(func(i *networkingv1.Ingress) *metric.Family {
-				ms := []*metric.Metric{}
+				d := newSeriesDeduper(tlsLabelKeys)
 				for _, tls := range i.Spec.TLS {
 					for _, host := range tls.Hosts {
-						ms = append(ms, &metric.Metric{
-							LabelKeys:   tlsLabelKeys,
-							LabelValues: []string{host, tls.SecretName},
-							Value:       1,
-						})
+						d.add([]string{host, tls.SecretName})
 					}
 				}
 				return &metric.Family{
-					Metrics: ms,
+					Metrics: d.metrics,
 				}
 			}),
 		),

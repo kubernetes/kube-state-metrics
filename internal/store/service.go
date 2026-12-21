@@ -149,24 +149,13 @@ func serviceMetricFamilies(allowAnnotationsList, allowLabelsList []string) []gen
 			"",
 			wrapServiceDefaultLabels(specExternalIpLabelKeys),
 			wrapSvcFunc(func(s *v1.Service) *metric.Family {
-				if len(s.Spec.ExternalIPs) == 0 {
-					return &metric.Family{
-						Metrics: []*metric.Metric{},
-					}
-				}
-
-				ms := make([]*metric.Metric, len(s.Spec.ExternalIPs))
-
-				for i, externalIP := range s.Spec.ExternalIPs {
-					ms[i] = &metric.Metric{
-						LabelKeys:   specExternalIpLabelKeys,
-						LabelValues: []string{externalIP},
-						Value:       1,
-					}
+				d := newSeriesDeduper(specExternalIpLabelKeys)
+				for _, externalIP := range s.Spec.ExternalIPs {
+					d.add([]string{externalIP})
 				}
 
 				return &metric.Family{
-					Metrics: ms,
+					Metrics: d.metrics,
 				}
 			}),
 		),
@@ -178,24 +167,13 @@ func serviceMetricFamilies(allowAnnotationsList, allowLabelsList []string) []gen
 			"",
 			wrapServiceDefaultLabels(statusLoadBalancerIngressLabelKeys),
 			wrapSvcFunc(func(s *v1.Service) *metric.Family {
-				if len(s.Status.LoadBalancer.Ingress) == 0 {
-					return &metric.Family{
-						Metrics: []*metric.Metric{},
-					}
-				}
-
-				ms := make([]*metric.Metric, len(s.Status.LoadBalancer.Ingress))
-
-				for i, ingress := range s.Status.LoadBalancer.Ingress {
-					ms[i] = &metric.Metric{
-						LabelKeys:   statusLoadBalancerIngressLabelKeys,
-						LabelValues: []string{ingress.IP, ingress.Hostname},
-						Value:       1,
-					}
+				d := newSeriesDeduper(statusLoadBalancerIngressLabelKeys)
+				for _, ingress := range s.Status.LoadBalancer.Ingress {
+					d.add([]string{ingress.IP, ingress.Hostname})
 				}
 
 				return &metric.Family{
-					Metrics: ms,
+					Metrics: d.metrics,
 				}
 			}),
 		),

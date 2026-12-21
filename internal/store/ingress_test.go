@@ -232,6 +232,113 @@ func TestIngressStore(t *testing.T) {
 				`,
 			MetricNames: []string{"kube_ingress_info", "kube_ingress_metadata_resource_version", "kube_ingress_created", "kube_ingress_labels", "kube_ingress_path", "kube_ingress_tls"},
 		},
+		{
+			Obj: &networkingv1.Ingress{
+				Name:              "ingress8",
+				Namespace:         "ns8",
+				CreationTimestamp: metav1StartTime,
+				ResourceVersion:   "123456",
+				Spec: networkingv1.IngressSpec{
+					Rules: []networkingv1.IngressRule{
+						{
+							Host: "somehost",
+							HTTP: &networkingv1.HTTPIngressRuleValue{
+								Paths: []networkingv1.HTTPIngressPath{
+									{
+										Path: "/somepath",
+										Backend: networkingv1.IngressBackend{
+											Service: &networkingv1.IngressServiceBackend{
+												Name: "someservice",
+												Port: networkingv1.ServiceBackendPort{
+													Number: 1234,
+												},
+											},
+										},
+										PathType: ptr.To(networkingv1.PathTypeExact),
+									},
+									{
+										Path: "/somepath",
+										Backend: networkingv1.IngressBackend{
+											Service: &networkingv1.IngressServiceBackend{
+												Name: "someservice",
+												Port: networkingv1.ServiceBackendPort{
+													Number: 1234,
+												},
+											},
+										},
+										PathType: ptr.To(networkingv1.PathTypePrefix),
+									},
+									{
+										Path: "/somepath2",
+										Backend: networkingv1.IngressBackend{
+											Resource: &v1.TypedLocalObjectReference{
+												Kind: "somekind",
+												Name: "somename",
+											},
+										},
+									},
+									{
+										Path: "/somepath2",
+										Backend: networkingv1.IngressBackend{
+											Resource: &v1.TypedLocalObjectReference{
+												Kind: "somekind",
+												Name: "somename",
+											},
+										},
+									},
+								},
+							},
+						},
+						{
+							Host: "somehost",
+							HTTP: &networkingv1.HTTPIngressRuleValue{
+								Paths: []networkingv1.HTTPIngressPath{
+									{
+										Path: "/somepath",
+										Backend: networkingv1.IngressBackend{
+											Service: &networkingv1.IngressServiceBackend{
+												Name: "someservice",
+												Port: networkingv1.ServiceBackendPort{
+													Number: 1234,
+												},
+											},
+										},
+										PathType: ptr.To(networkingv1.PathTypeExact),
+									},
+								},
+							},
+						},
+					},
+					TLS: []networkingv1.IngressTLS{
+						{
+							Hosts:      []string{"somehost1", "somehost1", "somehost2"},
+							SecretName: "somesecret",
+						},
+						{
+							Hosts:      []string{"somehost1"},
+							SecretName: "somesecret",
+						},
+						{
+							Hosts:      []string{"somehost1"},
+							SecretName: "othersecret",
+						},
+					},
+				},
+			},
+			Want: `
+				# HELP kube_ingress_path [STABLE] Ingress host, paths and backend service information.
+				# HELP kube_ingress_tls [STABLE] Ingress TLS host and secret information.
+				# TYPE kube_ingress_path gauge
+				# TYPE kube_ingress_tls gauge
+				kube_ingress_path{namespace="ns8",ingress="ingress8",host="somehost",path="/somepath",path_type="Exact",service_name="someservice",service_port="1234"} 1
+				kube_ingress_path{namespace="ns8",ingress="ingress8",host="somehost",path="/somepath",path_type="Prefix",service_name="someservice",service_port="1234"} 1
+				kube_ingress_path{namespace="ns8",ingress="ingress8",host="somehost",path="/somepath2",path_type="",resource_api_group="",resource_kind="somekind",resource_name="somename"} 1
+				kube_ingress_tls{namespace="ns8",ingress="ingress8",tls_host="somehost1",secret="somesecret"} 1
+				kube_ingress_tls{namespace="ns8",ingress="ingress8",tls_host="somehost2",secret="somesecret"} 1
+				kube_ingress_tls{namespace="ns8",ingress="ingress8",tls_host="somehost1",secret="othersecret"} 1
+`,
+			MetricNames: []string{"kube_ingress_path", "kube_ingress_tls"},
+		},
 	}
 	for i, c := range cases {
 		c.Func = generator.ComposeMetricGenFuncs(ingressMetricFamilies(c.AllowAnnotationsList, c.AllowLabelsList))

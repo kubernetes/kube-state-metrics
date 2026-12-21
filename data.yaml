@@ -16,4 +16,4 @@ compat:
   - version: "v2.21.0"
     kubernetes: "1.37"
   - version: "main"
-    kubernetes: "1.37"
+    kubernetes: "1.38"

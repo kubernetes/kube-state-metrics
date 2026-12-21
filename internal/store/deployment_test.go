@@ -35,10 +35,10 @@ var (
 	depl3Replicas int32 = 1
 	depl4Replicas int32 = 10
 
-	depl1MaxUnavailable = intstr.FromInt(10)
+	depl1MaxUnavailable = intstr.FromInt32(10)
 	depl2MaxUnavailable = intstr.FromString("25%")
 
-	depl1MaxSurge = intstr.FromInt(10)
+	depl1MaxSurge = intstr.FromInt32(10)
 	depl2MaxSurge = intstr.FromString("20%")
 
 	// Not a percentage, and a percentage whose number does not parse.

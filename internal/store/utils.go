@@ -30,7 +30,7 @@ import (
 	"k8s.io/klog/v2"
 
 	v1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/apimachinery/pkg/api/validate/content"
 
 	"k8s.io/kube-state-metrics/v2/pkg/metric"
 	"k8s.io/kube-state-metrics/v2/pkg/options"
@@ -267,9 +267,9 @@ func isExtendedResourceName(name v1.ResourceName) bool {
 	if isNativeResource(name) || strings.HasPrefix(string(name), v1.DefaultResourceRequestsPrefix) {
 		return false
 	}
-	// Ensure it satisfies the rules in IsQualifiedName() after converted into quota resource name
+	// Ensure it satisfies the rules in IsLabelKey() after converted into quota resource name
 	nameForQuota := fmt.Sprintf("%s%s", v1.DefaultResourceRequestsPrefix, string(name))
-	if errs := validation.IsQualifiedName(nameForQuota); len(errs) != 0 {
+	if errs := content.IsLabelKey(nameForQuota); len(errs) != 0 {
 		return false
 	}
 	return true

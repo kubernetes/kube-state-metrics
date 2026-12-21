@@ -35,6 +35,19 @@ linters:
           - staticcheck
         text: 'SA1019: k8s\.io/api/core/v1\.Endpoint'
         path: 'internal/store/endpoint.*\.go|internal/store/builder.go'
+      # These deprecated API fields and values are still exposed as metric labels
+      - linters:
+          - staticcheck
+        text: 'SA1019: .*\.(GCEPersistentDisk|AWSElasticBlockStore|AzureDisk) is deprecated'
+        path: 'internal/store/persistentvolume.*\.go'
+      - linters:
+          - staticcheck
+        text: 'SA1019: k8s\.io/api/core/v1\.PodUnknown is deprecated'
+        path: 'internal/store/pod.*\.go'
+      - linters:
+          - staticcheck
+        text: 'SA1019: .*ServiceSpec\)\.LoadBalancerIP is deprecated'
+        path: 'internal/store/service.*\.go'
       # TODO: Use functions with context https://github.com/kubernetes/kube-state-metrics/issues/2721
       - linters:
           - staticcheck

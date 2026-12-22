@@ -28,6 +28,8 @@ import (
 
 func TestLeaseStore(t *testing.T) {
 	const metadata = `
+        # HELP kube_lease_created Unix creation timestamp
+        # TYPE kube_lease_created gauge
         # HELP kube_lease_owner Information about the Lease's owner.
         # TYPE kube_lease_owner gauge
         # HELP kube_lease_renew_time Kube lease renew time.
@@ -54,10 +56,12 @@ func TestLeaseStore(t *testing.T) {
 					},
 				},
 				Want: metadata + `
+                    kube_lease_created{lease="kube-master",namespace="default"} 1.5e+09
                     kube_lease_owner{lease="kube-master",owner_kind="Node",owner_name="kube-master",namespace="default",lease_holder="kube-master"} 1
                     kube_lease_renew_time{lease="kube-master",namespace="default"} 1.5e+09
 			`,
 				MetricNames: []string{
+					"kube_lease_created",
 					"kube_lease_owner",
 					"kube_lease_renew_time",
 				},
@@ -79,10 +83,12 @@ func TestLeaseStore(t *testing.T) {
 					},
 				},
 				Want: metadata + `
+                    kube_lease_created{lease="kube-master",namespace="default"} 1.5e+09
                     kube_lease_owner{lease="kube-master",owner_kind="Node",owner_name="kube-master",namespace="default",lease_holder=""} 1
                     kube_lease_renew_time{lease="kube-master",namespace="default"} 1.5e+09
 			`,
 				MetricNames: []string{
+					"kube_lease_created",
 					"kube_lease_owner",
 					"kube_lease_renew_time",
 				},

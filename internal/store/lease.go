@@ -77,6 +77,28 @@ var (
 			}),
 		),
 		*generator.NewFamilyGeneratorWithStability(
+			"kube_lease_created",
+			"Unix creation timestamp",
+			metric.Gauge,
+			basemetrics.ALPHA,
+			"",
+			wrapLeaseFunc(func(l *coordinationv1.Lease) *metric.Family {
+				ms := []*metric.Metric{}
+
+				if !l.CreationTimestamp.IsZero() {
+					ms = append(ms, &metric.Metric{
+						LabelKeys:   []string{"namespace"},
+						LabelValues: []string{l.Namespace},
+						Value:       float64(l.CreationTimestamp.Unix()),
+					})
+				}
+
+				return &metric.Family{
+					Metrics: ms,
+				}
+			}),
+		),
+		*generator.NewFamilyGeneratorWithStability(
 			"kube_lease_renew_time",
 			"Kube lease renew time.",
 			metric.Gauge,

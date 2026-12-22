@@ -31,11 +31,7 @@ import (
 	generator "k8s.io/kube-state-metrics/v2/pkg/metric_generator"
 )
 
-var (
-	descVolumeAttachmentLabelsName          = "kube_volumeattachment_labels"
-	descVolumeAttachmentLabelsHelp          = "Kubernetes labels converted to Prometheus labels."
-	descVolumeAttachmentLabelsDefaultLabels = []string{"volumeattachment"}
-)
+var descVolumeAttachmentLabelsDefaultLabels = []string{"volumeattachment"}
 
 func volumeAttachmentMetricFamilies(allowAnnotationsList, allowLabelsList []string) []generator.FamilyGenerator {
 	return []generator.FamilyGenerator{
@@ -62,8 +58,8 @@ func volumeAttachmentMetricFamilies(allowAnnotationsList, allowLabelsList []stri
 			}),
 		),
 		*generator.NewFamilyGeneratorWithStability(
-			descVolumeAttachmentLabelsName,
-			descVolumeAttachmentLabelsHelp,
+			"kube_volumeattachment_labels",
+			"Kubernetes labels converted to Prometheus labels.",
 			metric.Gauge,
 			basemetrics.ALPHA,
 			"",

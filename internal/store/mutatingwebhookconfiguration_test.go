@@ -127,9 +127,10 @@ func TestMutatingWebhookConfigurationStore(t *testing.T) {
 		},
 	}
 	for i, c := range cases {
-		c.Func = generator.ComposeMetricGenFuncs(mutatingWebhookConfigurationMetricFamilies(c.AllowAnnotationsList, c.AllowLabelsList))
-		c.Headers = generator.ExtractMetricFamilyHeaders(mutatingWebhookConfigurationMetricFamilies(c.AllowAnnotationsList, c.AllowLabelsList))
-		c.FamilyGens = mutatingWebhookConfigurationMetricFamilies(c.AllowAnnotationsList, c.AllowLabelsList)
+		families := mutatingWebhookConfigurationMetricFamilies(c.AllowAnnotationsList, c.AllowLabelsList)
+		c.Func = generator.ComposeMetricGenFuncs(families)
+		c.Headers = generator.ExtractMetricFamilyHeaders(families)
+		c.FamilyGens = families
 		if err := c.run(); err != nil {
 			t.Errorf("unexpected collecting result in %vth run:\n%s", i, err)
 		}

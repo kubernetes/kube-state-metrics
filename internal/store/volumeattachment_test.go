@@ -27,13 +27,13 @@ import (
 func TestVolumeAttachmentStore(t *testing.T) {
 	const metadata = `
         # HELP kube_volumeattachment_annotations Kubernetes annotations converted to Prometheus labels.
-        # TYPE kube_volumeattachment_annotations gauge
 		# HELP kube_volumeattachment_created Unix creation timestamp
         # HELP kube_volumeattachment_info Information about volumeattachment.
         # HELP kube_volumeattachment_labels Kubernetes labels converted to Prometheus labels.
         # HELP kube_volumeattachment_spec_source_persistentvolume PersistentVolume source reference.
         # HELP kube_volumeattachment_status_attached Information about volumeattachment.
         # HELP kube_volumeattachment_status_attachment_metadata volumeattachment metadata.
+        # TYPE kube_volumeattachment_annotations gauge
         # TYPE kube_volumeattachment_created gauge
         # TYPE kube_volumeattachment_info gauge
         # TYPE kube_volumeattachment_labels gauge
@@ -110,9 +110,10 @@ func TestVolumeAttachmentStore(t *testing.T) {
 		}
 	)
 	for i, c := range cases {
-		c.Func = generator.ComposeMetricGenFuncs(volumeAttachmentMetricFamilies(c.AllowAnnotationsList, c.AllowLabelsList))
-		c.Headers = generator.ExtractMetricFamilyHeaders(volumeAttachmentMetricFamilies(c.AllowAnnotationsList, c.AllowLabelsList))
-		c.FamilyGens = volumeAttachmentMetricFamilies(c.AllowAnnotationsList, c.AllowLabelsList)
+		families := volumeAttachmentMetricFamilies(c.AllowAnnotationsList, c.AllowLabelsList)
+		c.Func = generator.ComposeMetricGenFuncs(families)
+		c.Headers = generator.ExtractMetricFamilyHeaders(families)
+		c.FamilyGens = families
 		if err := c.run(); err != nil {
 			t.Errorf("unexpected collecting result in %vth run:\n%s", i, err)
 		}

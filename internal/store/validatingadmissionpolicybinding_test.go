@@ -113,9 +113,10 @@ func TestValidatingAdmissionPolicyBindingStore(t *testing.T) {
 		},
 	}
 	for i, c := range cases {
-		c.Func = generator.ComposeMetricGenFuncs(validatingAdmissionPolicyBindingMetricFamilies(c.AllowAnnotationsList, c.AllowLabelsList))
-		c.Headers = generator.ExtractMetricFamilyHeaders(validatingAdmissionPolicyBindingMetricFamilies(c.AllowAnnotationsList, c.AllowLabelsList))
-		c.FamilyGens = validatingAdmissionPolicyBindingMetricFamilies(c.AllowAnnotationsList, c.AllowLabelsList)
+		families := validatingAdmissionPolicyBindingMetricFamilies(c.AllowAnnotationsList, c.AllowLabelsList)
+		c.Func = generator.ComposeMetricGenFuncs(families)
+		c.Headers = generator.ExtractMetricFamilyHeaders(families)
+		c.FamilyGens = families
 		if err := c.run(); err != nil {
 			t.Errorf("unexpected collecting result in %vth run:\n%s", i, err)
 		}

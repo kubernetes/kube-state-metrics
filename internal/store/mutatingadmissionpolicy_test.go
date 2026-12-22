@@ -109,8 +109,9 @@ func TestMutatingAdmissionPolicyStore(t *testing.T) {
 		},
 	}
 	for i, c := range cases {
-		c.Func = generator.ComposeMetricGenFuncs(mutatingAdmissionPolicyMetricFamilies(c.AllowAnnotationsList, c.AllowLabelsList))
-		c.Headers = generator.ExtractMetricFamilyHeaders(mutatingAdmissionPolicyMetricFamilies(c.AllowAnnotationsList, c.AllowLabelsList))
+		families := mutatingAdmissionPolicyMetricFamilies(c.AllowAnnotationsList, c.AllowLabelsList)
+		c.Func = generator.ComposeMetricGenFuncs(families)
+		c.Headers = generator.ExtractMetricFamilyHeaders(families)
 		if err := c.run(); err != nil {
 			t.Errorf("unexpected collecting result in %vth run:\n%s", i, err)
 		}

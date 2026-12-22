@@ -36,6 +36,8 @@ func TestResourceSliceStore(t *testing.T) {
 		# TYPE kube_resourceslice_info gauge
 		# HELP kube_resourceslice_devices The total count of devices published by this resource slice.
 		# TYPE kube_resourceslice_devices gauge
+		# HELP kube_resourceslice_device_taint The taint of a device published by this resource slice. ` + "`node`" + ` is the device's node when it sets one, otherwise the slice's.
+		# TYPE kube_resourceslice_device_taint gauge
 		# HELP kube_resourceslice_pool_generation The generation of the pool this resource slice belongs to. Slices with a lower generation than the highest one in their pool are outdated.
 		# TYPE kube_resourceslice_pool_generation gauge
 		# HELP kube_resourceslice_pool_resource_slices The total number of resource slices in the pool at this generation.
@@ -78,6 +80,7 @@ func TestResourceSliceStore(t *testing.T) {
 				"kube_resourceslice_created",
 				"kube_resourceslice_info",
 				"kube_resourceslice_devices",
+				"kube_resourceslice_device_taint",
 				"kube_resourceslice_pool_generation",
 				"kube_resourceslice_pool_resource_slices",
 			},
@@ -147,6 +150,65 @@ func TestResourceSliceStore(t *testing.T) {
 				kube_resourceslice_info{driver="driver-1",node="",node_selection="",pool="pool-1",resourceslice="slice-none"} 1
 			`,
 			MetricNames: []string{"kube_resourceslice_info"},
+		},
+		{
+			// Only tainted devices produce kube_resourceslice_device_taint series;
+			// a device that sets its own node overrides the slice's node.
+			Obj: &resourcev1.ResourceSlice{
+				ObjectMeta: metav1.ObjectMeta{Name: "slice-taints"},
+				Spec: resourcev1.ResourceSliceSpec{
+					Driver:   "gpu.example.com",
+					NodeName: ptr.To("node-1"),
+					Pool:     resourcev1.ResourcePool{Name: "pool-1"},
+					Devices: []resourcev1.Device{
+						{
+							Name: "gpu-0",
+							Taints: []resourcev1.DeviceTaint{
+								{Key: "gpu.example.com/xid", Value: "79", Effect: resourcev1.DeviceTaintEffectNoSchedule},
+								{Key: "gpu.example.com/unhealthy", Effect: resourcev1.DeviceTaintEffectNoExecute},
+							},
+						},
+						{
+							Name: "gpu-1",
+						},
+					},
+				},
+			},
+			Want: `
+				# HELP kube_resourceslice_device_taint The taint of a device published by this resource slice. ` + "`node`" + ` is the device's node when it sets one, otherwise the slice's.
+				# TYPE kube_resourceslice_device_taint gauge
+				# HELP kube_resourceslice_devices The total count of devices published by this resource slice.
+				# TYPE kube_resourceslice_devices gauge
+				kube_resourceslice_device_taint{device="gpu-0",driver="gpu.example.com",effect="NoSchedule",key="gpu.example.com/xid",node="node-1",pool="pool-1",resourceslice="slice-taints",value="79"} 1
+				kube_resourceslice_device_taint{device="gpu-0",driver="gpu.example.com",effect="NoExecute",key="gpu.example.com/unhealthy",node="node-1",pool="pool-1",resourceslice="slice-taints",value=""} 1
+				kube_resourceslice_devices{driver="gpu.example.com",node="node-1",pool="pool-1",resourceslice="slice-taints"} 2
+			`,
+			MetricNames: []string{"kube_resourceslice_device_taint", "kube_resourceslice_devices"},
+		},
+		{
+			Obj: &resourcev1.ResourceSlice{
+				ObjectMeta: metav1.ObjectMeta{Name: "slice-per-device-taint"},
+				Spec: resourcev1.ResourceSliceSpec{
+					Driver:                 "gpu.example.com",
+					PerDeviceNodeSelection: ptr.To(true),
+					Pool:                   resourcev1.ResourcePool{Name: "pool-1"},
+					Devices: []resourcev1.Device{
+						{
+							Name:     "gpu-0",
+							NodeName: ptr.To("node-2"),
+							Taints: []resourcev1.DeviceTaint{
+								{Key: "gpu.example.com/xid", Value: "48", Effect: resourcev1.DeviceTaintEffectNoSchedule},
+							},
+						},
+					},
+				},
+			},
+			Want: `
+				# HELP kube_resourceslice_device_taint The taint of a device published by this resource slice. ` + "`node`" + ` is the device's node when it sets one, otherwise the slice's.
+				# TYPE kube_resourceslice_device_taint gauge
+				kube_resourceslice_device_taint{device="gpu-0",driver="gpu.example.com",effect="NoSchedule",key="gpu.example.com/xid",node="node-2",pool="pool-1",resourceslice="slice-per-device-taint",value="48"} 1
+			`,
+			MetricNames: []string{"kube_resourceslice_device_taint"},
 		},
 		{
 			AllowAnnotationsList: []string{"team"},

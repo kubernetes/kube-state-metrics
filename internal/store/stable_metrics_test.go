@@ -164,7 +164,7 @@ func collectStableMetrics(t *testing.T) []stableMetricEntry {
 	all = append(all, statefulSetMetricFamilies(empty, empty)...)
 	all = append(all, storageClassMetricFamilies(empty, empty)...)
 	all = append(all, validatingWebhookConfigurationMetricFamilies...)
-	all = append(all, volumeAttachmentMetricFamilies(nil)...)
+	all = append(all, volumeAttachmentMetricFamilies(empty, empty)...)
 
 	var stable []stableMetricEntry
 	for _, fg := range all {

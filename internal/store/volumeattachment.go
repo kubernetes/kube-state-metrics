@@ -37,7 +37,7 @@ var (
 	descVolumeAttachmentLabelsDefaultLabels = []string{"volumeattachment"}
 )
 
-func volumeAttachmentMetricFamilies(allowLabelsList []string) []generator.FamilyGenerator {
+func volumeAttachmentMetricFamilies(_, allowLabelsList []string) []generator.FamilyGenerator {
 	return []generator.FamilyGenerator{
 		*generator.NewFamilyGeneratorWithStability(
 			descVolumeAttachmentLabelsName,

@@ -48,7 +48,8 @@ func TestVolumeAttachmentStore(t *testing.T) {
 					Generation: 2,
 					Name:       "csi-5ff16a1ad085261021e21c6cb3a6defb979a8794f25a4f90f6285664cff37224",
 					Labels: map[string]string{
-						"app": "foobar",
+						"app":    "foobar",
+						"secret": "not-allowed",
 					},
 					Spec: storagev1.VolumeAttachmentSpec{
 						Attacher: "cinder.csi.openstack.org",
@@ -65,6 +66,7 @@ func TestVolumeAttachmentStore(t *testing.T) {
 						},
 					},
 				},
+				AllowLabelsList: []string{"app"},
 				Want: metadata + `
 		        kube_volumeattachment_info{attacher="cinder.csi.openstack.org",node="node1",volumeattachment="csi-5ff16a1ad085261021e21c6cb3a6defb979a8794f25a4f90f6285664cff37224"} 1
         		kube_volumeattachment_labels{label_app="foobar",volumeattachment="csi-5ff16a1ad085261021e21c6cb3a6defb979a8794f25a4f90f6285664cff37224"} 1
@@ -81,12 +83,24 @@ func TestVolumeAttachmentStore(t *testing.T) {
 					"kube_volumeattachment_status_attachment_metadata",
 				},
 			},
+			{
+				// Without an allowlist, no labels are exposed.
+				Obj: &storagev1.VolumeAttachment{
+					Name:   "no-allowlist",
+					Labels: map[string]string{"app": "foobar"},
+				},
+				Want: `
+					# HELP kube_volumeattachment_labels Kubernetes labels converted to Prometheus labels.
+					# TYPE kube_volumeattachment_labels gauge
+				`,
+				MetricNames: []string{"kube_volumeattachment_labels"},
+			},
 		}
 	)
 	for i, c := range cases {
-		c.Func = generator.ComposeMetricGenFuncs(volumeAttachmentMetricFamilies)
-		c.Headers = generator.ExtractMetricFamilyHeaders(volumeAttachmentMetricFamilies)
-		c.FamilyGens = volumeAttachmentMetricFamilies
+		c.Func = generator.ComposeMetricGenFuncs(volumeAttachmentMetricFamilies(c.AllowLabelsList))
+		c.Headers = generator.ExtractMetricFamilyHeaders(volumeAttachmentMetricFamilies(c.AllowLabelsList))
+		c.FamilyGens = volumeAttachmentMetricFamilies(c.AllowLabelsList)
 		if err := c.run(); err != nil {
 			t.Errorf("unexpected collecting result in %vth run:\n%s", i, err)
 		}

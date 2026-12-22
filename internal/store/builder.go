@@ -607,7 +607,7 @@ func (b *Builder) buildCSINodeStores() []cache.Store {
 }
 
 func (b *Builder) buildVolumeAttachmentStores() []cache.Store {
-	return b.buildClusterScopedStores(volumeAttachmentMetricFamilies, &storagev1.VolumeAttachment{}, createVolumeAttachmentListWatch, b.useAPIServerCache, b.objectLimit)
+	return b.buildClusterScopedStores(volumeAttachmentMetricFamilies(b.allowLabelsList["volumeattachments"]), &storagev1.VolumeAttachment{}, createVolumeAttachmentListWatch, b.useAPIServerCache, b.objectLimit)
 }
 
 // buildVolumeAttributesClassStores returns the cluster-scoped stores for VolumeAttributesClass metrics.

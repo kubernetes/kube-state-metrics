@@ -35,8 +35,10 @@ var (
 	descVolumeAttachmentLabelsName          = "kube_volumeattachment_labels"
 	descVolumeAttachmentLabelsHelp          = "Kubernetes labels converted to Prometheus labels."
 	descVolumeAttachmentLabelsDefaultLabels = []string{"volumeattachment"}
+)
 
-	volumeAttachmentMetricFamilies = []generator.FamilyGenerator{
+func volumeAttachmentMetricFamilies(allowLabelsList []string) []generator.FamilyGenerator {
+	return []generator.FamilyGenerator{
 		*generator.NewFamilyGeneratorWithStability(
 			descVolumeAttachmentLabelsName,
 			descVolumeAttachmentLabelsHelp,
@@ -44,7 +46,10 @@ var (
 			basemetrics.ALPHA,
 			"",
 			wrapVolumeAttachmentFunc(func(va *storagev1.VolumeAttachment) *metric.Family {
-				labelKeys, labelValues := kubeMapToPrometheusLabels("label", va.Labels)
+				if len(allowLabelsList) == 0 {
+					return &metric.Family{}
+				}
+				labelKeys, labelValues := createPrometheusLabelKeysValues("label", va.Labels, allowLabelsList)
 				return &metric.Family{
 					Metrics: []*metric.Metric{
 						{
@@ -151,7 +156,7 @@ var (
 			}),
 		),
 	}
-)
+}
 
 func wrapVolumeAttachmentFunc(f func(*storagev1.VolumeAttachment) *metric.Family) func(any) *metric.Family {
 	return func(obj any) *metric.Family {

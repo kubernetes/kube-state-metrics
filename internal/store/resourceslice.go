@@ -99,6 +99,30 @@ func resourceSliceMetricFamilies(allowAnnotationsList, allowLabelsList []string)
 			}),
 		),
 		*generator.NewFamilyGeneratorWithStability(
+			"kube_resourceslice_device_taint",
+			"The taint of a device published by this resource slice. `node` is the device's node when it sets one, otherwise the slice's.",
+			metric.Gauge,
+			basemetrics.ALPHA,
+			"",
+			wrapResourceSliceFunc(func(rs *resourcev1.ResourceSlice) *metric.Family {
+				ms := []*metric.Metric{}
+				sliceNode := resourceSliceNodeName(rs)
+				for _, d := range rs.Spec.Devices {
+					node := ptr.Deref(d.NodeName, sliceNode)
+					for _, taint := range d.Taints {
+						ms = append(ms, &metric.Metric{
+							LabelKeys:   []string{"driver", "pool", "node", "device", "key", "value", "effect"},
+							LabelValues: []string{rs.Spec.Driver, rs.Spec.Pool.Name, node, d.Name, taint.Key, taint.Value, string(taint.Effect)},
+							Value:       1,
+						})
+					}
+				}
+				return &metric.Family{
+					Metrics: ms,
+				}
+			}),
+		),
+		*generator.NewFamilyGeneratorWithStability(
 			"kube_resourceslice_pool_generation",
 			"The generation of the pool this resource slice belongs to. Slices with a lower generation than the highest one in their pool are outdated.",
 			metric.Gauge,

@@ -48,6 +48,8 @@ func TestPodDisruptionBudgetStore(t *testing.T) {
 	# TYPE kube_poddisruptionbudget_status_expected_pods gauge
 	# HELP kube_poddisruptionbudget_status_observed_generation [STABLE] Most recent generation observed when updating this PDB status
 	# TYPE kube_poddisruptionbudget_status_observed_generation gauge
+	# HELP kube_poddisruptionbudget_metadata_generation Sequence number representing a specific generation of the desired state.
+	# TYPE kube_poddisruptionbudget_metadata_generation gauge
 	# HELP kube_poddisruptionbudget_deletion_timestamp Unix deletion timestamp
 	# TYPE kube_poddisruptionbudget_deletion_timestamp gauge
 	`
@@ -73,6 +75,7 @@ func TestPodDisruptionBudgetStore(t *testing.T) {
 			kube_poddisruptionbudget_status_pod_disruptions_allowed{namespace="ns1",poddisruptionbudget="pdb1"} 2
 			kube_poddisruptionbudget_status_expected_pods{namespace="ns1",poddisruptionbudget="pdb1"} 15
 			kube_poddisruptionbudget_status_observed_generation{namespace="ns1",poddisruptionbudget="pdb1"} 111
+			kube_poddisruptionbudget_metadata_generation{namespace="ns1",poddisruptionbudget="pdb1"} 21
 			`,
 		},
 		{
@@ -94,6 +97,7 @@ func TestPodDisruptionBudgetStore(t *testing.T) {
 				kube_poddisruptionbudget_status_pod_disruptions_allowed{namespace="ns2",poddisruptionbudget="pdb2"} 0
 				kube_poddisruptionbudget_status_expected_pods{namespace="ns2",poddisruptionbudget="pdb2"} 10
 				kube_poddisruptionbudget_status_observed_generation{namespace="ns2",poddisruptionbudget="pdb2"} 1111
+				kube_poddisruptionbudget_metadata_generation{namespace="ns2",poddisruptionbudget="pdb2"} 14
 			`,
 		},
 		{

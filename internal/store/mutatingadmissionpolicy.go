@@ -31,10 +31,54 @@ import (
 	generator "k8s.io/kube-state-metrics/v2/pkg/metric_generator"
 )
 
-var (
-	descMutatingAdmissionPolicyDefaultLabels = []string{"mutatingadmissionpolicy"}
+var descMutatingAdmissionPolicyDefaultLabels = []string{"mutatingadmissionpolicy"}
 
-	mutatingAdmissionPolicyMetricFamilies = []generator.FamilyGenerator{
+func mutatingAdmissionPolicyMetricFamilies(allowAnnotationsList, allowLabelsList []string) []generator.FamilyGenerator {
+	return []generator.FamilyGenerator{
+		*generator.NewFamilyGeneratorWithStability(
+			"kube_mutatingadmissionpolicy_annotations",
+			"Kubernetes annotations converted to Prometheus labels.",
+			metric.Gauge,
+			basemetrics.ALPHA,
+			"",
+			wrapMutatingAdmissionPolicyFunc(func(mapObj *admissionregistrationv1.MutatingAdmissionPolicy) *metric.Family {
+				if len(allowAnnotationsList) == 0 {
+					return &metric.Family{}
+				}
+				annotationKeys, annotationValues := createPrometheusLabelKeysValues("annotation", mapObj.Annotations, allowAnnotationsList)
+				return &metric.Family{
+					Metrics: []*metric.Metric{
+						{
+							LabelKeys:   annotationKeys,
+							LabelValues: annotationValues,
+							Value:       1,
+						},
+					},
+				}
+			}),
+		),
+		*generator.NewFamilyGeneratorWithStability(
+			"kube_mutatingadmissionpolicy_labels",
+			"Kubernetes labels converted to Prometheus labels.",
+			metric.Gauge,
+			basemetrics.ALPHA,
+			"",
+			wrapMutatingAdmissionPolicyFunc(func(mapObj *admissionregistrationv1.MutatingAdmissionPolicy) *metric.Family {
+				if len(allowLabelsList) == 0 {
+					return &metric.Family{}
+				}
+				labelKeys, labelValues := createPrometheusLabelKeysValues("label", mapObj.Labels, allowLabelsList)
+				return &metric.Family{
+					Metrics: []*metric.Metric{
+						{
+							LabelKeys:   labelKeys,
+							LabelValues: labelValues,
+							Value:       1,
+						},
+					},
+				}
+			}),
+		),
 		*generator.NewFamilyGeneratorWithStability(
 			"kube_mutatingadmissionpolicy_info",
 			"Information about the MutatingAdmissionPolicy.",
@@ -83,7 +127,7 @@ var (
 			}),
 		),
 	}
-)
+}
 
 func createMutatingAdmissionPolicyListWatch(kubeClient clientset.Interface, _ string, _ string) cache.ListerWatcher {
 	return &cache.ListWatch{

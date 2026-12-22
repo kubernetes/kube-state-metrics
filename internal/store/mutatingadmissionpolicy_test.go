@@ -74,10 +74,43 @@ func TestMutatingAdmissionPolicyStore(t *testing.T) {
 				`,
 			MetricNames: []string{"kube_mutatingadmissionpolicy_created", "kube_mutatingadmissionpolicy_info"},
 		},
+		{
+			AllowAnnotationsList: []string{"example.com/team"},
+			AllowLabelsList:      []string{"app"},
+			Obj: &admissionregistrationv1.MutatingAdmissionPolicy{
+				Name:        "allowlist",
+				Annotations: map[string]string{"example.com/team": "sig", "other": "not-allowed"},
+				Labels:      map[string]string{"app": "foobar", "other": "not-allowed"},
+			},
+			Want: `
+				# HELP kube_mutatingadmissionpolicy_annotations Kubernetes annotations converted to Prometheus labels.
+				# HELP kube_mutatingadmissionpolicy_labels Kubernetes labels converted to Prometheus labels.
+				# TYPE kube_mutatingadmissionpolicy_annotations gauge
+				# TYPE kube_mutatingadmissionpolicy_labels gauge
+				kube_mutatingadmissionpolicy_annotations{annotation_example_com_team="sig",mutatingadmissionpolicy="allowlist"} 1
+				kube_mutatingadmissionpolicy_labels{label_app="foobar",mutatingadmissionpolicy="allowlist"} 1
+				`,
+			MetricNames: []string{"kube_mutatingadmissionpolicy_annotations", "kube_mutatingadmissionpolicy_labels"},
+		},
+		{
+			// Without allowlists, no annotations or labels are exposed.
+			Obj: &admissionregistrationv1.MutatingAdmissionPolicy{
+				Name:        "no-allowlist",
+				Annotations: map[string]string{"example.com/team": "sig"},
+				Labels:      map[string]string{"app": "foobar"},
+			},
+			Want: `
+				# HELP kube_mutatingadmissionpolicy_annotations Kubernetes annotations converted to Prometheus labels.
+				# HELP kube_mutatingadmissionpolicy_labels Kubernetes labels converted to Prometheus labels.
+				# TYPE kube_mutatingadmissionpolicy_annotations gauge
+				# TYPE kube_mutatingadmissionpolicy_labels gauge
+				`,
+			MetricNames: []string{"kube_mutatingadmissionpolicy_annotations", "kube_mutatingadmissionpolicy_labels"},
+		},
 	}
 	for i, c := range cases {
-		c.Func = generator.ComposeMetricGenFuncs(mutatingAdmissionPolicyMetricFamilies)
-		c.Headers = generator.ExtractMetricFamilyHeaders(mutatingAdmissionPolicyMetricFamilies)
+		c.Func = generator.ComposeMetricGenFuncs(mutatingAdmissionPolicyMetricFamilies(c.AllowAnnotationsList, c.AllowLabelsList))
+		c.Headers = generator.ExtractMetricFamilyHeaders(mutatingAdmissionPolicyMetricFamilies(c.AllowAnnotationsList, c.AllowLabelsList))
 		if err := c.run(); err != nil {
 			t.Errorf("unexpected collecting result in %vth run:\n%s", i, err)
 		}

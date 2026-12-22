@@ -26,6 +26,8 @@ import (
 
 func TestVolumeAttachmentStore(t *testing.T) {
 	const metadata = `
+        # HELP kube_volumeattachment_annotations Kubernetes annotations converted to Prometheus labels.
+        # TYPE kube_volumeattachment_annotations gauge
 		# HELP kube_volumeattachment_created Unix creation timestamp
         # HELP kube_volumeattachment_info Information about volumeattachment.
         # HELP kube_volumeattachment_labels Kubernetes labels converted to Prometheus labels.
@@ -47,6 +49,10 @@ func TestVolumeAttachmentStore(t *testing.T) {
 				Obj: &storagev1.VolumeAttachment{
 					Generation: 2,
 					Name:       "csi-5ff16a1ad085261021e21c6cb3a6defb979a8794f25a4f90f6285664cff37224",
+					Annotations: map[string]string{
+						"example.com/team": "sig",
+						"other":            "not-allowed",
+					},
 					Labels: map[string]string{
 						"app":    "foobar",
 						"secret": "not-allowed",
@@ -66,8 +72,10 @@ func TestVolumeAttachmentStore(t *testing.T) {
 						},
 					},
 				},
-				AllowLabelsList: []string{"app"},
+				AllowAnnotationsList: []string{"example.com/team"},
+				AllowLabelsList:      []string{"app"},
 				Want: metadata + `
+		        kube_volumeattachment_annotations{annotation_example_com_team="sig",volumeattachment="csi-5ff16a1ad085261021e21c6cb3a6defb979a8794f25a4f90f6285664cff37224"} 1
 		        kube_volumeattachment_info{attacher="cinder.csi.openstack.org",node="node1",volumeattachment="csi-5ff16a1ad085261021e21c6cb3a6defb979a8794f25a4f90f6285664cff37224"} 1
         		kube_volumeattachment_labels{label_app="foobar",volumeattachment="csi-5ff16a1ad085261021e21c6cb3a6defb979a8794f25a4f90f6285664cff37224"} 1
 		        kube_volumeattachment_spec_source_persistentvolume{volumeattachment="csi-5ff16a1ad085261021e21c6cb3a6defb979a8794f25a4f90f6285664cff37224",volumename="pvc-44f6ff3f-ba9b-49c4-9b95-8b01c4bd4bab"} 1
@@ -75,6 +83,7 @@ func TestVolumeAttachmentStore(t *testing.T) {
 		        kube_volumeattachment_status_attachment_metadata{metadata_device_path="/dev/sdd",volumeattachment="csi-5ff16a1ad085261021e21c6cb3a6defb979a8794f25a4f90f6285664cff37224"} 1
 			`,
 				MetricNames: []string{
+					"kube_volumeattachment_annotations",
 					"kube_volumeattachment_labels",
 					"kube_volumeattachment_info",
 					"kube_volumeattachment_created",
@@ -84,16 +93,19 @@ func TestVolumeAttachmentStore(t *testing.T) {
 				},
 			},
 			{
-				// Without an allowlist, no labels are exposed.
+				// Without allowlists, no annotations or labels are exposed.
 				Obj: &storagev1.VolumeAttachment{
-					Name:   "no-allowlist",
-					Labels: map[string]string{"app": "foobar"},
+					Name:        "no-allowlist",
+					Annotations: map[string]string{"example.com/team": "sig"},
+					Labels:      map[string]string{"app": "foobar"},
 				},
 				Want: `
+					# HELP kube_volumeattachment_annotations Kubernetes annotations converted to Prometheus labels.
 					# HELP kube_volumeattachment_labels Kubernetes labels converted to Prometheus labels.
+					# TYPE kube_volumeattachment_annotations gauge
 					# TYPE kube_volumeattachment_labels gauge
 				`,
-				MetricNames: []string{"kube_volumeattachment_labels"},
+				MetricNames: []string{"kube_volumeattachment_annotations", "kube_volumeattachment_labels"},
 			},
 		}
 	)

@@ -31,10 +31,54 @@ import (
 	generator "k8s.io/kube-state-metrics/v2/pkg/metric_generator"
 )
 
-var (
-	descValidatingAdmissionPolicyBindingDefaultLabels = []string{"validatingadmissionpolicybinding"}
+var descValidatingAdmissionPolicyBindingDefaultLabels = []string{"validatingadmissionpolicybinding"}
 
-	validatingAdmissionPolicyBindingMetricFamilies = []generator.FamilyGenerator{
+func validatingAdmissionPolicyBindingMetricFamilies(allowAnnotationsList, allowLabelsList []string) []generator.FamilyGenerator {
+	return []generator.FamilyGenerator{
+		*generator.NewFamilyGeneratorWithStability(
+			"kube_validatingadmissionpolicybinding_annotations",
+			"Kubernetes annotations converted to Prometheus labels.",
+			metric.Gauge,
+			basemetrics.ALPHA,
+			"",
+			wrapValidatingAdmissionPolicyBindingFunc(func(vapb *admissionregistrationv1.ValidatingAdmissionPolicyBinding) *metric.Family {
+				if len(allowAnnotationsList) == 0 {
+					return &metric.Family{}
+				}
+				annotationKeys, annotationValues := createPrometheusLabelKeysValues("annotation", vapb.Annotations, allowAnnotationsList)
+				return &metric.Family{
+					Metrics: []*metric.Metric{
+						{
+							LabelKeys:   annotationKeys,
+							LabelValues: annotationValues,
+							Value:       1,
+						},
+					},
+				}
+			}),
+		),
+		*generator.NewFamilyGeneratorWithStability(
+			"kube_validatingadmissionpolicybinding_labels",
+			"Kubernetes labels converted to Prometheus labels.",
+			metric.Gauge,
+			basemetrics.ALPHA,
+			"",
+			wrapValidatingAdmissionPolicyBindingFunc(func(vapb *admissionregistrationv1.ValidatingAdmissionPolicyBinding) *metric.Family {
+				if len(allowLabelsList) == 0 {
+					return &metric.Family{}
+				}
+				labelKeys, labelValues := createPrometheusLabelKeysValues("label", vapb.Labels, allowLabelsList)
+				return &metric.Family{
+					Metrics: []*metric.Metric{
+						{
+							LabelKeys:   labelKeys,
+							LabelValues: labelValues,
+							Value:       1,
+						},
+					},
+				}
+			}),
+		),
 		*generator.NewFamilyGeneratorWithStability(
 			"kube_validatingadmissionpolicybinding_info",
 			"Information about the ValidatingAdmissionPolicyBinding.",
@@ -103,7 +147,7 @@ var (
 			}),
 		),
 	}
-)
+}
 
 func createValidatingAdmissionPolicyBindingListWatch(kubeClient clientset.Interface, _ string, _ string) cache.ListerWatcher {
 	return &cache.ListWatch{

@@ -511,7 +511,7 @@ func (b *Builder) buildLimitRangeStores() []cache.Store {
 }
 
 func (b *Builder) buildMutatingWebhookConfigurationStores() []cache.Store {
-	return b.buildClusterScopedStores(mutatingWebhookConfigurationMetricFamilies, &admissionregistrationv1.MutatingWebhookConfiguration{}, createMutatingWebhookConfigurationListWatch, b.useAPIServerCache, b.objectLimit)
+	return b.buildClusterScopedStores(mutatingWebhookConfigurationMetricFamilies(b.allowAnnotationsList["mutatingwebhookconfigurations"], b.allowLabelsList["mutatingwebhookconfigurations"]), &admissionregistrationv1.MutatingWebhookConfiguration{}, createMutatingWebhookConfigurationListWatch, b.useAPIServerCache, b.objectLimit)
 }
 
 func (b *Builder) buildNamespaceStores() []cache.Store {
@@ -583,23 +583,23 @@ func (b *Builder) buildClusterTrustBundleStores() []cache.Store {
 }
 
 func (b *Builder) buildValidatingAdmissionPolicyStores() []cache.Store {
-	return b.buildClusterScopedStores(validatingAdmissionPolicyMetricFamilies, &admissionregistrationv1.ValidatingAdmissionPolicy{}, createValidatingAdmissionPolicyListWatch, b.useAPIServerCache, b.objectLimit)
+	return b.buildClusterScopedStores(validatingAdmissionPolicyMetricFamilies(b.allowAnnotationsList["validatingadmissionpolicies"], b.allowLabelsList["validatingadmissionpolicies"]), &admissionregistrationv1.ValidatingAdmissionPolicy{}, createValidatingAdmissionPolicyListWatch, b.useAPIServerCache, b.objectLimit)
 }
 
 func (b *Builder) buildValidatingAdmissionPolicyBindingStores() []cache.Store {
-	return b.buildClusterScopedStores(validatingAdmissionPolicyBindingMetricFamilies, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, createValidatingAdmissionPolicyBindingListWatch, b.useAPIServerCache, b.objectLimit)
+	return b.buildClusterScopedStores(validatingAdmissionPolicyBindingMetricFamilies(b.allowAnnotationsList["validatingadmissionpolicybindings"], b.allowLabelsList["validatingadmissionpolicybindings"]), &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, createValidatingAdmissionPolicyBindingListWatch, b.useAPIServerCache, b.objectLimit)
 }
 
 func (b *Builder) buildMutatingAdmissionPolicyStores() []cache.Store {
-	return b.buildClusterScopedStores(mutatingAdmissionPolicyMetricFamilies, &admissionregistrationv1.MutatingAdmissionPolicy{}, createMutatingAdmissionPolicyListWatch, b.useAPIServerCache, b.objectLimit)
+	return b.buildClusterScopedStores(mutatingAdmissionPolicyMetricFamilies(b.allowAnnotationsList["mutatingadmissionpolicies"], b.allowLabelsList["mutatingadmissionpolicies"]), &admissionregistrationv1.MutatingAdmissionPolicy{}, createMutatingAdmissionPolicyListWatch, b.useAPIServerCache, b.objectLimit)
 }
 
 func (b *Builder) buildMutatingAdmissionPolicyBindingStores() []cache.Store {
-	return b.buildClusterScopedStores(mutatingAdmissionPolicyBindingMetricFamilies, &admissionregistrationv1.MutatingAdmissionPolicyBinding{}, createMutatingAdmissionPolicyBindingListWatch, b.useAPIServerCache, b.objectLimit)
+	return b.buildClusterScopedStores(mutatingAdmissionPolicyBindingMetricFamilies(b.allowAnnotationsList["mutatingadmissionpolicybindings"], b.allowLabelsList["mutatingadmissionpolicybindings"]), &admissionregistrationv1.MutatingAdmissionPolicyBinding{}, createMutatingAdmissionPolicyBindingListWatch, b.useAPIServerCache, b.objectLimit)
 }
 
 func (b *Builder) buildValidatingWebhookConfigurationStores() []cache.Store {
-	return b.buildClusterScopedStores(validatingWebhookConfigurationMetricFamilies, &admissionregistrationv1.ValidatingWebhookConfiguration{}, createValidatingWebhookConfigurationListWatch, b.useAPIServerCache, b.objectLimit)
+	return b.buildClusterScopedStores(validatingWebhookConfigurationMetricFamilies(b.allowAnnotationsList["validatingwebhookconfigurations"], b.allowLabelsList["validatingwebhookconfigurations"]), &admissionregistrationv1.ValidatingWebhookConfiguration{}, createValidatingWebhookConfigurationListWatch, b.useAPIServerCache, b.objectLimit)
 }
 
 func (b *Builder) buildCSINodeStores() []cache.Store {

@@ -70,10 +70,44 @@ func TestMutatingAdmissionPolicyBindingStore(t *testing.T) {
 				`,
 			MetricNames: []string{"kube_mutatingadmissionpolicybinding_created", "kube_mutatingadmissionpolicybinding_info"},
 		},
+		{
+			AllowAnnotationsList: []string{"example.com/team"},
+			AllowLabelsList:      []string{"app"},
+			Obj: &admissionregistrationv1.MutatingAdmissionPolicyBinding{
+				Name:        "allowlist",
+				Annotations: map[string]string{"example.com/team": "sig", "other": "not-allowed"},
+				Labels:      map[string]string{"app": "foobar", "other": "not-allowed"},
+			},
+			Want: `
+				# HELP kube_mutatingadmissionpolicybinding_annotations Kubernetes annotations converted to Prometheus labels.
+				# HELP kube_mutatingadmissionpolicybinding_labels Kubernetes labels converted to Prometheus labels.
+				# TYPE kube_mutatingadmissionpolicybinding_annotations gauge
+				# TYPE kube_mutatingadmissionpolicybinding_labels gauge
+				kube_mutatingadmissionpolicybinding_annotations{annotation_example_com_team="sig",mutatingadmissionpolicybinding="allowlist"} 1
+				kube_mutatingadmissionpolicybinding_labels{label_app="foobar",mutatingadmissionpolicybinding="allowlist"} 1
+				`,
+			MetricNames: []string{"kube_mutatingadmissionpolicybinding_annotations", "kube_mutatingadmissionpolicybinding_labels"},
+		},
+		{
+			// Without allowlists, no annotations or labels are exposed.
+			Obj: &admissionregistrationv1.MutatingAdmissionPolicyBinding{
+				Name:        "no-allowlist",
+				Annotations: map[string]string{"example.com/team": "sig"},
+				Labels:      map[string]string{"app": "foobar"},
+			},
+			Want: `
+				# HELP kube_mutatingadmissionpolicybinding_annotations Kubernetes annotations converted to Prometheus labels.
+				# HELP kube_mutatingadmissionpolicybinding_labels Kubernetes labels converted to Prometheus labels.
+				# TYPE kube_mutatingadmissionpolicybinding_annotations gauge
+				# TYPE kube_mutatingadmissionpolicybinding_labels gauge
+				`,
+			MetricNames: []string{"kube_mutatingadmissionpolicybinding_annotations", "kube_mutatingadmissionpolicybinding_labels"},
+		},
 	}
 	for i, c := range cases {
-		c.Func = generator.ComposeMetricGenFuncs(mutatingAdmissionPolicyBindingMetricFamilies)
-		c.Headers = generator.ExtractMetricFamilyHeaders(mutatingAdmissionPolicyBindingMetricFamilies)
+		families := mutatingAdmissionPolicyBindingMetricFamilies(c.AllowAnnotationsList, c.AllowLabelsList)
+		c.Func = generator.ComposeMetricGenFuncs(families)
+		c.Headers = generator.ExtractMetricFamilyHeaders(families)
 		if err := c.run(); err != nil {
 			t.Errorf("unexpected collecting result in %vth run:\n%s", i, err)
 		}

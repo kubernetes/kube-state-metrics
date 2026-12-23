@@ -713,7 +713,7 @@ func handleClusterDelegationForProber(client kubernetes.Interface, probeType str
 		if got.Error() != nil {
 			var statusCode int
 			got.StatusCode(&statusCode)
-			klog.Warningf("Failed to contact API server for %s: got %d", probeType, statusCode)
+			klog.ErrorS(got.Error(), "Failed to contact API server for probe", "probeType", probeType, "statusCode", statusCode)
 			w.WriteHeader(http.StatusServiceUnavailable)
 			w.Write([]byte(http.StatusText(http.StatusServiceUnavailable)))
 			return
@@ -804,7 +804,7 @@ func resolveCustomResourceConfig(opts *options.Options) (customresourcestate.Con
 		data, err := os.ReadFile(filepath.Clean(file))
 		if err != nil {
 			if opts.ContinueWithoutCustomResourceConfigFile && os.IsNotExist(err) {
-				klog.Warningf("Failed to open Custom Resource State Metrics file %s: %v, ignoring", file, err)
+				klog.InfoS("Custom Resource State Metrics file not found, ignoring", "file", file, "err", err)
 				return nil, nil
 			}
 			return nil, fmt.Errorf("unable to open Custom Resource State Metrics file: %w", err)

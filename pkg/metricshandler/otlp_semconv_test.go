@@ -439,7 +439,7 @@ func (c *attrOrderClient) Export(_ context.Context, req *collectormetrics.Export
 	return nil
 }
 
-func (c *attrOrderClient) Shutdown(context.Context) error { return nil }
+func (c *attrOrderClient) Close() error { return nil }
 
 // The attributes of a resource come in the same order on every export, so
 // that the requests of two exports of the same objects are the same.

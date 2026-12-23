@@ -416,7 +416,7 @@ func (w *semconvWalk) defaults(container string, lines []semconvLine) {
 		}
 		for _, r := range semconvContainerReasons {
 			if r.waiting && w.waitingReasons[init] || !r.waiting && w.terminatedReasons[init] {
-				w.point(&descContainerStatusReason, "k8s.container.status.reason", r.reason)
+				w.point(&descContainerStatusReason, otlpLabel{"k8s.container.status.reason", r.reason})
 			}
 		}
 		return
@@ -456,31 +456,16 @@ func (w *semconvWalk) passThroughLabels(l *semconvLine) []otlpLabel {
 
 // point returns the mapped data point of a metric and attributes, recording
 // a zero-valued one if there is none yet.
-func (w *semconvWalk) point(desc *otlpMetricDesc, kv ...string) *semconvPoint {
+func (w *semconvWalk) point(desc *otlpMetricDesc, labels ...otlpLabel) *semconvPoint {
 	for i := range w.points {
-		if p := &w.points[i]; p.desc == desc && sameLabels(p.labels, kv) {
+		if p := &w.points[i]; p.desc == desc && slices.Equal(p.labels, labels) {
 			return p
 		}
 	}
 	start := len(w.pointLabels)
-	for i := 0; i+1 < len(kv); i += 2 {
-		w.pointLabels = append(w.pointLabels, otlpLabel{kv[i], kv[i+1]})
-	}
+	w.pointLabels = append(w.pointLabels, labels...)
 	w.points = append(w.points, semconvPoint{desc: desc, labels: w.pointLabels[start:len(w.pointLabels):len(w.pointLabels)]})
 	return &w.points[len(w.points)-1]
-}
-
-// sameLabels reports whether labels are the alternating keys and values kv.
-func sameLabels(labels []otlpLabel, kv []string) bool {
-	if len(labels)*2 != len(kv) {
-		return false
-	}
-	for j, lb := range labels {
-		if lb.key != kv[2*j] || lb.value != kv[2*j+1] {
-			return false
-		}
-	}
-	return true
 }
 
 // A semconvRule maps a line to data points of the conventions' metrics, and
@@ -499,7 +484,7 @@ func rename(desc *otlpMetricDesc) semconvRule {
 // value as an attribute.
 func enum(desc *otlpMetricDesc, label, attr string) semconvRule {
 	return func(w *semconvWalk, l *semconvLine) bool {
-		w.point(desc, attr, l.label(label)).value = l.value
+		w.point(desc, otlpLabel{attr, l.label(label)}).value = l.value
 		return true
 	}
 }
@@ -508,7 +493,7 @@ func enum(desc *otlpMetricDesc, label, attr string) semconvRule {
 // state to the state metric.
 func containerState(state string) semconvRule {
 	return func(w *semconvWalk, l *semconvLine) bool {
-		w.point(&descContainerStatusState, "k8s.container.status.state", state).value = l.value
+		w.point(&descContainerStatusState, otlpLabel{"k8s.container.status.state", state}).value = l.value
 		return true
 	}
 }
@@ -564,9 +549,9 @@ func hpaTargetMetric(w *semconvWalk, l *semconvLine) bool {
 		return false
 	}
 	if c := l.label("container"); c != "" {
-		w.point(desc, "k8s.hpa.metric.type", "ContainerResource", "k8s.container.name", c).value = l.value
+		w.point(desc, otlpLabel{"k8s.hpa.metric.type", "ContainerResource"}, otlpLabel{"k8s.container.name", c}).value = l.value
 	} else {
-		w.point(desc, "k8s.hpa.metric.type", "Resource").value = l.value
+		w.point(desc, otlpLabel{"k8s.hpa.metric.type", "Resource"}).value = l.value
 	}
 	return true
 }
@@ -603,7 +588,7 @@ func resourceQuota(w *semconvWalk, l *semconvLine) bool {
 	if class, rest, ok := strings.Cut(resource, ".storageclass.storage.k8s.io/"); ok {
 		descs, ok := semconvQuotas[rest]
 		if ok {
-			w.point(descs[used], "k8s.storageclass.name", class).value = l.value
+			w.point(descs[used], otlpLabel{"k8s.storageclass.name", class}).value = l.value
 		}
 		return ok
 	}
@@ -620,7 +605,7 @@ func resourceQuota(w *semconvWalk, l *semconvLine) bool {
 		if err != nil || page.Sign() <= 0 {
 			return false
 		}
-		w.point([2]*otlpMetricDesc{&descQuotaHugepageCountRequestHard, &descQuotaHugepageCountRequestUsed}[used], "k8s.hugepage.size", size).value = l.value / page.AsApproximateFloat64()
+		w.point([2]*otlpMetricDesc{&descQuotaHugepageCountRequestHard, &descQuotaHugepageCountRequestUsed}[used], otlpLabel{"k8s.hugepage.size", size}).value = l.value / page.AsApproximateFloat64()
 		return true
 	}
 	descs, ok := semconvQuotas[resource]
@@ -631,7 +616,7 @@ func resourceQuota(w *semconvWalk, l *semconvLine) bool {
 	case ok:
 		w.point(descs[used]).value = l.value
 	case strings.HasPrefix(resource, "count/") || semconvQuotaObjects[resource]:
-		w.point([2]*otlpMetricDesc{&descQuotaObjectCountHard, &descQuotaObjectCountUsed}[used], "k8s.resourcequota.resource_name", resource).value = l.value
+		w.point([2]*otlpMetricDesc{&descQuotaObjectCountHard, &descQuotaObjectCountUsed}[used], otlpLabel{"k8s.resourcequota.resource_name", resource}).value = l.value
 	default:
 		return false
 	}
@@ -754,12 +739,12 @@ func init() {
 			"pods":              &descNodePodAllocatable,
 		}),
 		"kube_node_status_condition": func(w *semconvWalk, l *semconvLine) bool {
-			w.point(&descNodeConditionStatus, "k8s.node.condition.type", l.label("condition"), "k8s.node.condition.status", l.label("status")).value = l.value
+			w.point(&descNodeConditionStatus, otlpLabel{"k8s.node.condition.type", l.label("condition")}, otlpLabel{"k8s.node.condition.status", l.label("status")}).value = l.value
 			return true
 		},
 
 		"kube_namespace_status_phase": func(w *semconvWalk, l *semconvLine) bool {
-			w.point(&descNamespacePhase, "k8s.namespace.phase", strings.ToLower(l.label("phase"))).value = l.value
+			w.point(&descNamespacePhase, otlpLabel{"k8s.namespace.phase", strings.ToLower(l.label("phase"))}).value = l.value
 			return true
 		},
 

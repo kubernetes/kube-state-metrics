@@ -186,13 +186,8 @@ func (m *MetricsHandler) stopOTLPExport(e otlpExport, exported bool) {
 			klog.ErrorS(err, "Failed the final export of metrics to OTLP")
 		}
 	}
-	// Shutting down only releases the connection, so it needs little time,
-	// and gets its own so that a final export using all of its own does not
-	// leave it none.
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	if err := e.client.Shutdown(ctx); err != nil {
-		klog.ErrorS(err, "Failed to shut the OTLP exporter down")
+	if err := e.client.Close(); err != nil {
+		klog.ErrorS(err, "Failed to close the OTLP client")
 	}
 }
 

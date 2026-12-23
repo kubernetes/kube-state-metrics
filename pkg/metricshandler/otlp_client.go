@@ -18,7 +18,6 @@ package metricshandler
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -32,9 +31,9 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
+	"github.com/klauspost/compress/gzip"
 	colmetricpb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	spb "google.golang.org/genproto/googleapis/rpc/status"
@@ -79,7 +78,7 @@ var (
 // semconv mode has one per object.
 type otlpClient interface {
 	Export(ctx context.Context, req *colmetricpb.ExportMetricsServiceRequest) error
-	Shutdown(ctx context.Context) error
+	Close() error
 }
 
 // otlpClientConfig is what both transports take from the flags and the
@@ -267,11 +266,6 @@ type otlpHTTPClient struct {
 	cfg    otlpClientConfig
 	url    string
 	client *http.Client
-
-	// mu guards zw, which is reused from one request to the next. The bodies
-	// are not: the transport may still read one after Do returns.
-	mu sync.Mutex
-	zw *gzip.Writer
 }
 
 // newOTLPHTTPClient builds the client, and rejects an endpoint that is not a
@@ -318,7 +312,7 @@ func (c *otlpHTTPClient) Export(ctx context.Context, req *colmetricpb.ExportMetr
 		return fmt.Errorf("failed to encode the OTLP request: %w", err)
 	}
 	if c.cfg.gzip {
-		if body, err = c.compress(body); err != nil {
+		if body, err = gzipBody(body); err != nil {
 			return err
 		}
 	}
@@ -327,20 +321,21 @@ func (c *otlpHTTPClient) Export(ctx context.Context, req *colmetricpb.ExportMetr
 	})
 }
 
-// compress returns body gzip compressed, in a buffer of its own.
-func (c *otlpHTTPClient) compress(body []byte) ([]byte, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+// gzipBody returns body gzip compressed, in a buffer of its own: the transport
+// may still read it after Do returns.
+func gzipBody(body []byte) ([]byte, error) {
 	var buf bytes.Buffer
-	if c.zw == nil {
-		c.zw = gzip.NewWriter(&buf)
-	} else {
-		c.zw.Reset(&buf)
-	}
-	if _, err := c.zw.Write(body); err != nil {
+	zw := gzipWriterPool.Get().(*gzip.Writer)
+	defer func() {
+		// Do not keep the body alive in the pool.
+		zw.Reset(io.Discard)
+		gzipWriterPool.Put(zw)
+	}()
+	zw.Reset(&buf)
+	if _, err := zw.Write(body); err != nil {
 		return nil, err
 	}
-	if err := c.zw.Close(); err != nil {
+	if err := zw.Close(); err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil
@@ -443,7 +438,7 @@ func httpErrorMessage(contentType string, body []byte) string {
 	return strings.TrimSpace(string(body))
 }
 
-func (c *otlpHTTPClient) Shutdown(context.Context) error {
+func (c *otlpHTTPClient) Close() error {
 	c.client.CloseIdleConnections()
 	return nil
 }
@@ -513,6 +508,6 @@ func grpcRetryDelay(st *status.Status) (time.Duration, bool) {
 	return 0, false
 }
 
-func (c *otlpGRPCClient) Shutdown(context.Context) error {
+func (c *otlpGRPCClient) Close() error {
 	return c.conn.Close()
 }

@@ -115,7 +115,7 @@ func (c *recordingClient) Export(_ context.Context, req *collectormetrics.Export
 	return nil
 }
 
-func (c *recordingClient) Shutdown(context.Context) error { return nil }
+func (c *recordingClient) Close() error { return nil }
 
 func attrMap(kvs []*commonpb.KeyValue) map[string]string {
 	m := make(map[string]string, len(kvs))

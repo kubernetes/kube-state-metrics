@@ -56,7 +56,6 @@ jobs:
       uses: ./.github/actions/go-cache-restore
       with:
         name: lint
-        extra-path: ~/.cache/golangci-lint
 
     - name: Lint
       run: |
@@ -79,7 +78,6 @@ jobs:
       uses: ./.github/actions/go-cache-save
       with:
         key: ${{ steps.gocache.outputs.save-key }}
-        extra-path: ~/.cache/golangci-lint
 
   ci-validate-manifests:
     name: ci-validate-manifests

@@ -7,10 +7,6 @@ inputs:
   key:
     description: The `save-key` output of go-cache-restore.
     required: true
-  extra-path:
-    description: Same as go-cache-restore's `extra-path`.
-    required: false
-    default: ''
 
 runs:
   using: composite
@@ -21,5 +17,5 @@ runs:
     with:
       path: |
         ~/.cache/go-build
-        ${{ inputs.extra-path }}
+        ~/.cache/golangci-lint
       key: ${{ inputs.key }}

@@ -21,17 +21,15 @@ description: >
 #   most recent entry for the job instead. go-cache-save only saves it from
 #   pushes to main, once the job has succeeded: an entry per job for every PR
 #   push and tag would fill the repository's cache quota and evict the main
-#   entries everything else restores from.
+#   entries everything else restores from. The golangci-lint cache only exists in
+#   the lint job; the path is ignored in the others, but has to be the same when
+#   saving and restoring, as it is part of the cache's identity.
 # Jobs that compile little enough not to earn a build cache entry leave `name`
 # empty and take the module cache only.
 
 inputs:
   name:
     description: Job tag for the build cache key; empty restores the module cache only.
-    required: false
-    default: ''
-  extra-path:
-    description: Additional path(s) to keep in the build cache, e.g. a linter cache.
     required: false
     default: ''
 
@@ -57,7 +55,7 @@ runs:
     with:
       path: |
         ~/.cache/go-build
-        ${{ inputs.extra-path }}
+        ~/.cache/golangci-lint
       key: gobuild-${{ runner.os }}-${{ inputs.name }}-${{ hashFiles('go.sum', '.go-version') }}-${{ github.sha }}
       restore-keys: |
         gobuild-${{ runner.os }}-${{ inputs.name }}-${{ hashFiles('go.sum', '.go-version') }}-

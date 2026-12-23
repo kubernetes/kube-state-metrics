@@ -555,12 +555,7 @@ func configureResourcesAndMetrics(opts *options.Options, configFile []byte) *opt
 // client-side rate limiter of the informers' clientset. It returns nil if the
 // filter cannot be built.
 func newAuthFilter(kubeConfig *rest.Config) *authfilter.Filter {
-	client, err := rest.HTTPClientFor(kubeConfig)
-	if err != nil {
-		klog.ErrorS(err, "failed to create HTTP client from config")
-		return nil
-	}
-	filter, err := authfilter.New(kubeConfig, client)
+	filter, err := authfilter.New(kubeConfig)
 	if err != nil {
 		klog.ErrorS(err, "failed to create auth handler")
 		return nil

@@ -82,7 +82,11 @@ type Filter struct {
 }
 
 // New returns a Filter that talks to the API server described by config.
-func New(config *rest.Config, httpClient *http.Client) (*Filter, error) {
+func New(config *rest.Config) (*Filter, error) {
+	httpClient, err := rest.HTTPClientFor(config)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create HTTP client from config: %w", err)
+	}
 	authn, err := authenticationv1client.NewForConfigAndClient(config, httpClient)
 	if err != nil {
 		return nil, err
@@ -245,7 +249,7 @@ func (f *Filter) authorize(ctx context.Context, spec authorizationv1.SubjectAcce
 		if status.Allowed {
 			ttl = allowCacheTTL
 		}
-		if shouldCache(spec) {
+		if shouldCache(spec.NonResourceAttributes) {
 			f.authCache.Add(key, status, ttl)
 		}
 	}
@@ -261,12 +265,8 @@ func (f *Filter) authorize(ctx context.Context, spec authorizationv1.SubjectAcce
 // a DoS attempt, so we skip the cache. It mirrors k8s.io/apiserver's webhook
 // authorizer: without it, any authenticated user could fill the cache with keys
 // of up to the 1 MiB header limit.
-func shouldCache(spec authorizationv1.SubjectAccessReviewSpec) bool {
-	var controlledAttrSize int64
-	if nra := spec.NonResourceAttributes; nra != nil {
-		controlledAttrSize = int64(len(nra.Verb)) + int64(len(nra.Path))
-	}
-	return controlledAttrSize < maxControlledAttrCacheSize
+func shouldCache(nra *authorizationv1.NonResourceAttributes) bool {
+	return len(nra.Verb)+len(nra.Path) < maxControlledAttrCacheSize
 }
 
 // withRetry calls fn until it succeeds, fails with an error that is not

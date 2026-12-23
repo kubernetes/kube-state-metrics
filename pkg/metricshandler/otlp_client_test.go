@@ -316,7 +316,7 @@ func TestOTLPGRPCClient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.Shutdown(context.Background())
+	defer c.Close()
 	if err := c.Export(context.Background(), testRequest()); err != nil {
 		t.Fatal(err)
 	}

@@ -194,12 +194,9 @@ func (m MetricsWriter) WriteAll(w io.Writer) error {
 		*snapshot = objects[:0]
 		snapshotPool.Put(snapshot)
 	}()
-	for _, s := range m.stores {
-		s.metrics.Range(func(_ any, value any) bool {
-			objects = append(objects, value.([][]byte))
-			return true
-		})
-	}
+	m.RangeObjects(func(families [][]byte) {
+		objects = append(objects, families)
+	})
 
 	// Headers describe the families written below, so nothing is written
 	// when no store holds an object. There is one store per namespace, so

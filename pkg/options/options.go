@@ -45,6 +45,10 @@ var (
 	defaultServerReadHeaderTimeout = 5 * time.Second
 )
 
+// DefaultStoreSyncTimeout is the initial sync window at startup and for
+// each resource during a warm rebuild. Zero disables the wait.
+const DefaultStoreSyncTimeout = 30 * time.Second
+
 // Options are the configurable parameters for kube-state-metrics.
 type Options struct {
 	AnnotationsAllowList LabelsAllowList `yaml:"annotations_allow_list"`
@@ -83,6 +87,7 @@ type Options struct {
 	ShutdownDelay           time.Duration `yaml:"shutdown_delay"`
 
 	AutoGoMemlimitRefreshInterval time.Duration `yaml:"auto-gomemlimit-refresh-interval"`
+	StoreSyncTimeout              time.Duration `yaml:"store_sync_timeout"`
 
 	Shard                int32 `yaml:"shard"`
 	AutoGoMemlimit       bool  `yaml:"auto-gomemlimit"`
@@ -186,11 +191,14 @@ func NewOptions() *Options {
 		MetricOptInList:      MetricSet{},
 		AnnotationsAllowList: LabelsAllowList{},
 		LabelsAllowList:      LabelsAllowList{},
+		StoreSyncTimeout:     DefaultStoreSyncTimeout,
+		AutoGoMemlimitRatio:  0.9,
+		TotalShards:          1,
 	}
 }
 
-// Clone returns a deep copy of the Options, so that a config reload can start
-// again from the command line values instead of the previously merged config.
+// Clone returns a deep copy so each prepare/reload starts from CLI values, not prior YAML merge.
+// Pass a new clone each run when you need removed YAML keys to fall back to CLI again.
 func (o *Options) Clone() *Options {
 	c := *o
 	c.AnnotationsAllowList = cloneLabelsAllowList(o.AnnotationsAllowList)
@@ -309,6 +317,7 @@ func (o *Options) AddFlags(cmd *cobra.Command) {
 	o.cmd.Flags().DurationVar(&o.ServerIdleTimeout, "server-idle-timeout", defaultServerIdleTimeout, "The maximum amount of time to wait for the next request when keep-alives are enabled. Align with the idletimeout of your scrape clients.")
 	o.cmd.Flags().DurationVar(&o.ServerReadHeaderTimeout, "server-read-header-timeout", defaultServerReadHeaderTimeout, "The maximum duration for reading the header of requests.")
 	o.cmd.Flags().DurationVar(&o.ShutdownDelay, "shutdown-delay", 0, "How long to keep serving after receiving SIGTERM before shutting down, so that service discovery can stop sending scrapes to this instance first. In-flight requests are then given up to 3s to finish. Keep it below the pod's terminationGracePeriodSeconds minus those 3s.")
+	o.cmd.Flags().DurationVar(&o.StoreSyncTimeout, "store-sync-timeout", DefaultStoreSyncTimeout, "Time to wait for an initial store sync. At startup, synced stores can serve after this timeout while other stores continue syncing. On rebuild, changed resources sync concurrently under one deadline. Keep live stores until their replacements sync. Timed-out resources retry with backoff. 0 skips the sync wait.")
 }
 
 // Parse parses the flag definitions from the argument list.
@@ -324,6 +333,9 @@ func (o *Options) Usage() {
 
 // Validate validates arguments
 func (o *Options) Validate() error {
+	if o.StoreSyncTimeout < 0 {
+		return fmt.Errorf("value for --store-sync-timeout=%s must be equal to or greater than 0", o.StoreSyncTimeout)
+	}
 	if o.Node != "" {
 		shardableResource := "pods"
 		for _, x := range o.Resources.AsSlice() {

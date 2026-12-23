@@ -24,7 +24,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"net"
 	"net/http"
 	"net/http/pprof"
@@ -221,32 +220,8 @@ func runKubeStateMetrics(ctx context.Context, opts *options.Options, c runConfig
 	})
 	storeBuilder := store.NewBuilder()
 	storeBuilder.WithMetrics(ksmMetricsRegistry)
-	got := options.GetConfigFile(*opts)
-	file := filepath.Clean(got)
-	if c.configFile != nil {
-		// NOTE: Config value will override default values of intersecting options.
-		// The wrapper only starts a run with a file it has checked, so a file
-		// that is rejected here was passed in by a caller that cannot reload it.
-		if err := options.UnmarshalConfigFile(c.configFile, opts); err != nil {
-			return fmt.Errorf("failed to decode options config file %s: %w", got, err)
-		}
-
-		if got != "" {
-			configSuccess.WithLabelValues("config", file).Set(1)
-			configSuccessTime.WithLabelValues("config", file).SetToCurrentTime()
-			hash := md5HashAsMetricValue(c.configFile)
-			configHash.WithLabelValues("config", file).Set(hash)
-		}
-
-		opts = configureResourcesAndMetrics(opts, c.configFile)
-		klog.InfoS("Using config file", "file", got)
-	}
-	if c.onConfigStatus != nil {
-		c.onConfigStatus(func() {
-			if got != "" {
-				configSuccess.WithLabelValues("config", file).Set(0)
-			}
-		})
+	if err := applyOptionsConfig(opts, c, configHash, configSuccess, configSuccessTime); err != nil {
+		return err
 	}
 
 	sLogger := slog.New(logr.ToSlogHandler(klog.Background()))
@@ -388,6 +363,7 @@ func runKubeStateMetrics(ctx context.Context, opts *options.Options, c runConfig
 		storeBuilder,
 		opts.EnableGZIPEncoding,
 	)
+	defer m.Close()
 	// The stores, and the CRD discovery feeding them, are not stopped with
 	// ctx but only once the servers have drained, so that scrapes still in
 	// flight at shutdown are served from live stores.
@@ -425,7 +401,7 @@ func runKubeStateMetrics(ctx context.Context, opts *options.Options, c runConfig
 		)
 	}
 
-	telemetryMux := buildTelemetryServer(ksmMetricsRegistry, opts.AuthFilter, kubeConfig)
+	telemetryMux := buildTelemetryServer(ksmMetricsRegistry, m, opts.AuthFilter, kubeConfig)
 	telemetryListenAddress := net.JoinHostPort(opts.TelemetryHost, strconv.Itoa(opts.TelemetryPort))
 	telemetryServer := http.Server{
 		Handler:           telemetryMux,
@@ -479,6 +455,39 @@ func runKubeStateMetrics(ctx context.Context, opts *options.Options, c runConfig
 	}
 
 	klog.InfoS("Exited")
+	return nil
+}
+
+func applyOptionsConfig(opts *options.Options, c runConfig, configHash, configSuccess, configSuccessTime *prometheus.GaugeVec) error {
+	got := options.GetConfigFile(*opts)
+	file := filepath.Clean(got)
+	if c.configFile != nil {
+		// NOTE: Config value will override default values of intersecting options.
+		// The wrapper only starts a run with a file it has checked, so a file
+		// that is rejected here was passed in by a caller that cannot reload it.
+		if err := options.UnmarshalConfigFile(c.configFile, opts); err != nil {
+			return fmt.Errorf("failed to decode options config file %s: %w", got, err)
+		}
+
+		if got != "" {
+			configSuccess.WithLabelValues("config", file).Set(1)
+			configSuccessTime.WithLabelValues("config", file).SetToCurrentTime()
+			hash := md5HashAsMetricValue(c.configFile)
+			configHash.WithLabelValues("config", file).Set(hash)
+		}
+
+		klog.InfoS("Using config file", "file", got)
+	}
+	if c.onConfigStatus != nil {
+		c.onConfigStatus(func() {
+			if got != "" {
+				configSuccess.WithLabelValues("config", file).Set(0)
+			}
+		})
+	}
+	if opts.StoreSyncTimeout < 0 {
+		return fmt.Errorf("value for --store-sync-timeout=%s must be equal to or greater than 0", opts.StoreSyncTimeout)
+	}
 	return nil
 }
 
@@ -554,57 +563,7 @@ func shutdownDelay(ctx context.Context, delay time.Duration) time.Duration {
 	return delay
 }
 
-func configureResourcesAndMetrics(opts *options.Options, configFile []byte) *options.Options {
-	// If the config file is set, we will overwrite the opts with the config file.
-	// This is only needed for maps because the default behaviour of yaml.Unmarshal is to append keys (and overwrite any conflicting ones).
-	config := options.NewOptions()
-	err := options.UnmarshalConfigFile(configFile, config)
-	if err == nil {
-		if len(config.Resources) > 0 {
-			opts.Resources = options.ResourceSet{}
-			for resource := range config.Resources {
-				opts.Resources[resource] = struct{}{}
-			}
-		}
-
-		if len(config.MetricAllowlist) > 0 {
-			opts.MetricAllowlist = options.MetricSet{}
-			for metric := range config.MetricAllowlist {
-				opts.MetricAllowlist[metric] = struct{}{}
-			}
-		}
-
-		if len(config.MetricDenylist) > 0 {
-			opts.MetricDenylist = options.MetricSet{}
-			for metric := range config.MetricDenylist {
-				opts.MetricDenylist[metric] = struct{}{}
-			}
-		}
-
-		if len(config.MetricOptInList) > 0 {
-			opts.MetricOptInList = options.MetricSet{}
-			for metric := range config.MetricOptInList {
-				opts.MetricOptInList[metric] = struct{}{}
-			}
-		}
-
-		if len(config.LabelsAllowList) > 0 {
-			opts.LabelsAllowList = options.LabelsAllowList{}
-			maps.Copy(opts.LabelsAllowList, config.LabelsAllowList)
-		}
-
-		if len(config.AnnotationsAllowList) > 0 {
-			opts.AnnotationsAllowList = options.LabelsAllowList{}
-			maps.Copy(opts.AnnotationsAllowList, config.AnnotationsAllowList)
-		}
-	} else {
-		klog.ErrorS(err, "failed to unmarshal configFile")
-	}
-
-	return opts
-}
-
-func buildTelemetryServer(registry prometheus.Gatherer, authFilter bool, kubeConfig *rest.Config) *http.ServeMux {
+func buildTelemetryServer(registry prometheus.Gatherer, m *metricshandler.MetricsHandler, authFilter bool, kubeConfig *rest.Config) *http.ServeMux {
 	mux := http.NewServeMux()
 
 	loghandler := logr.ToSlogHandler(klog.Background())
@@ -661,8 +620,14 @@ func buildTelemetryServer(registry prometheus.Gatherer, authFilter bool, kubeCon
 		mux.Handle(path, h)
 	}
 
-	// Add readyzPath
+	// Add readyzPath on the telemetry server. Readiness probes must target
+	// opts.TelemetryPort (default 8081), not the main metrics port.
 	mux.Handle(readyzPath, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if !m.Ready() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			w.Write([]byte(http.StatusText(http.StatusServiceUnavailable)))
+			return
+		}
 		count, err := util.GatherAndCount(registry)
 		if err != nil || count == 0 {
 			w.WriteHeader(http.StatusServiceUnavailable)

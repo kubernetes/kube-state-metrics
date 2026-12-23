@@ -35,6 +35,7 @@ import (
 
 	"k8s.io/kube-state-metrics/v2/pkg/allowdenylist"
 	"k8s.io/kube-state-metrics/v2/pkg/metric"
+	generator "k8s.io/kube-state-metrics/v2/pkg/metric_generator"
 	metricsstore "k8s.io/kube-state-metrics/v2/pkg/metrics_store"
 	"k8s.io/kube-state-metrics/v2/pkg/options"
 )
@@ -279,10 +280,10 @@ func TestCRReflectorStopChanRespondsToContextCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	stopChs := make([]chan struct{}, n)
+	stopChs := make([]<-chan struct{}, n)
 	for i := range n {
 		gvkStopCh := make(chan struct{})
-		stopChs[i] = newCRReflectorStopCh(ctx, gvkStopCh)
+		stopChs[i] = contextWithGVKStop(ctx, gvkStopCh).Done()
 	}
 
 	for i, ch := range stopChs {
@@ -309,7 +310,7 @@ func TestCRReflectorStopChanRespondsToGVKStop(t *testing.T) {
 	ctx := t.Context()
 
 	gvkStopCh := make(chan struct{})
-	stopCh := newCRReflectorStopCh(ctx, gvkStopCh)
+	stopCh := contextWithGVKStop(ctx, gvkStopCh).Done()
 
 	select {
 	case <-stopCh:
@@ -444,5 +445,36 @@ func TestObjectLimitCountsDroppedObjects(t *testing.T) {
 
 	if got := testutil.ToFloat64(b.listWatchMetrics.ObjectsDropped.WithLabelValues("*v1.Pod")); got != 2 {
 		t.Fatalf("expected 2 dropped objects for *v1.Pod, got %v", got)
+	}
+}
+
+type allowFamilyFilter struct{}
+
+func (allowFamilyFilter) Test(generator.FamilyGenerator) bool { return true }
+
+func TestBuildStoresReplacesReflectors(t *testing.T) {
+	b := NewBuilder()
+	b.WithMetrics(prometheus.NewRegistry())
+	b.WithKubeClient(fake.NewSimpleClientset())
+	b.WithContext(t.Context())
+	b.WithNamespaces(options.DefaultNamespaces)
+	b.WithFamilyGeneratorFilter(allowFamilyFilter{})
+	b.WithGenerateStoresFunc(b.DefaultGenerateStoresFunc())
+	if err := b.WithEnabledResources([]string{"pods"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if stores := b.BuildStores(); len(stores) == 0 {
+		t.Fatal("expected pod stores from the first BuildStores")
+	}
+	first := len(b.reflectors)
+	if first == 0 {
+		t.Fatal("expected reflectors from the first BuildStores")
+	}
+	if stores := b.BuildStores(); len(stores) == 0 {
+		t.Fatal("expected pod stores from the second BuildStores")
+	}
+	if got := len(b.reflectors); got != first {
+		t.Fatalf("second BuildStores kept reflectors from both calls: first=%d second=%d", first, got)
 	}
 }

@@ -19,12 +19,14 @@ package metricsstore
 import (
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 
 	"github.com/prometheus/common/expfmt"
 
 	"k8s.io/kube-state-metrics/v2/pkg/metric"
+	generator "k8s.io/kube-state-metrics/v2/pkg/metric_generator"
 )
 
 const (
@@ -61,6 +63,44 @@ var (
 // MetricsWriterList represent a list of MetricsWriter
 type MetricsWriterList []*MetricsWriter
 
+// WithInitialSyncGates returns writers that omit stores until their first
+// successful Replace. The stores remain live and join later scrapes as they sync.
+// The second result reports whether the writers have any stores to wait for.
+func (writers MetricsWriterList) WithInitialSyncGates() (MetricsWriterList, bool) {
+	gated := make(MetricsWriterList, 0, len(writers))
+	hasStores := false
+	for _, writer := range writers {
+		gatedWriter := *writer
+		gatedWriter.gateInitialSync = true
+		gated = append(gated, &gatedWriter)
+		hasStores = hasStores || len(writer.stores) > 0
+	}
+	return gated, hasStores
+}
+
+// HasSyncedStores reports whether any store completed its initial LIST.
+func (writers MetricsWriterList) HasSyncedStores() bool {
+	for _, writer := range writers {
+		for _, store := range writer.stores {
+			if store.hasSynced() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// CanServe reports whether these writers can serve a scrape. Writers gated on
+// startup need at least one store to finish its initial sync.
+func (writers MetricsWriterList) CanServe() bool {
+	for _, writer := range writers {
+		if !writer.gateInitialSync {
+			return true
+		}
+	}
+	return len(writers) == 0 || writers.HasSyncedStores()
+}
+
 // MetricsWriter is a struct that holds multiple MetricsStore(s) and
 // implements the MetricsWriter interface.
 // It should be used with stores which have the same metric headers.
@@ -69,8 +109,9 @@ type MetricsWriterList []*MetricsWriter
 // metrics with the same name coming from different stores end up grouped together.
 // It also ensures that the metric headers are only written out once.
 type MetricsWriter struct {
-	stores       []*MetricsStore
-	ResourceName string
+	stores          []*MetricsStore
+	gateInitialSync bool
+	ResourceName    string
 }
 
 // NewMetricsWriter creates a new MetricsWriter.
@@ -79,6 +120,138 @@ func NewMetricsWriter(resourceName string, stores ...*MetricsStore) *MetricsWrit
 		stores:       stores,
 		ResourceName: resourceName,
 	}
+}
+
+func (s *MetricsStore) familyView(layout *MetricsStore, indexes []int) *MetricsStore {
+	return &MetricsStore{
+		metrics:            s.metrics,
+		initialSyncDone:    s.initialSyncDone,
+		headers:            layout.headers,
+		families:           layout.families,
+		metricNames:        layout.metricNames,
+		headersTextPlain:   layout.headersTextPlain,
+		headersOpenMetrics: layout.headersOpenMetrics,
+		familyIndexes:      indexes,
+	}
+}
+
+// WithoutMetadata returns a read-only view of an existing store. The
+// rendered samples cannot be split into individual Kubernetes keys, so
+// hide the affected families until the new generator has listed.
+func (s *MetricsStore) WithoutMetadata(labels, annotations bool) *MetricsStore {
+	var indexes []int
+	for i, name := range s.metricNames {
+		hide := labels && strings.HasSuffix(name, "_labels") || annotations && strings.HasSuffix(name, "_annotations")
+		if !hide {
+			continue
+		}
+		if indexes == nil {
+			indexes = slices.Clone(s.familyIndexes)
+			if indexes == nil {
+				indexes = make([]int, len(s.headers))
+				for j := range indexes {
+					indexes[j] = j
+				}
+			}
+		}
+		indexes[i] = -1
+	}
+	if indexes == nil {
+		return s
+	}
+	return s.familyView(s, indexes)
+}
+
+// WithoutMetadata applies metadata restrictions to a new scrape snapshot.
+func (m *MetricsWriter) WithoutMetadata(labels, annotations bool) *MetricsWriter {
+	view := *m
+	view.stores = slices.Clone(m.stores)
+	for i, store := range view.stores {
+		view.stores[i] = store.WithoutMetadata(labels, annotations)
+	}
+	return &view
+}
+
+// RestrictFallback keeps only the permitted stores and families of a
+// published snapshot. Returns nil if no safe data remains.
+func (m *MetricsWriter) RestrictFallback(removed map[<-chan struct{}]bool, filter generator.FamilyGeneratorFilter) *MetricsWriter {
+	if len(removed) > 0 {
+		view := *m
+		view.stores = slices.DeleteFunc(slices.Clone(m.stores), func(s *MetricsStore) bool {
+			// A projected store shares its original initial sync channel.
+			return removed[s.InitialSyncDone()]
+		})
+		m = &view
+	}
+	if len(m.stores) == 0 {
+		return nil
+	}
+	if filter == nil {
+		return m
+	}
+	// All stores in a writer share the same output layout. A custom store
+	// without generator definitions cannot safely evaluate an arbitrary filter.
+	families := m.stores[0].families
+	allowed := generator.FilterFamilyGenerators(filter, families)
+	if len(allowed) == 0 {
+		return nil
+	}
+	if len(allowed) == len(families) {
+		return m
+	}
+	layout := &MetricsStore{families: allowed, headers: generator.ExtractMetricFamilyHeaders(allowed)}
+	layout.headersOpenMetrics, layout.headersTextPlain, layout.metricNames = precomputeHeaders(layout.headers)
+	view := m.WithFamilyLayout(layout)
+	if len(view.stores) == 0 {
+		return nil
+	}
+	return view
+}
+
+// WithFamilyLayout aligns retained namespace stores with the current metric
+// filter. Only identical headers can share samples. Build the mapping once
+// at publication, leaving the backing watches and older scrapes untouched.
+func (m *MetricsWriter) WithFamilyLayout(layout *MetricsStore) *MetricsWriter {
+	var aligned []*MetricsStore
+	for i, store := range m.stores {
+		if store.SameFamilies(layout) {
+			if aligned != nil {
+				aligned = append(aligned, store)
+			}
+			continue
+		}
+		if aligned == nil {
+			aligned = make([]*MetricsStore, i, len(m.stores))
+			copy(aligned, m.stores[:i])
+		}
+		columns := make(map[string]int, len(store.headers))
+		for j, header := range store.headers {
+			column := j
+			if store.familyIndexes != nil {
+				column = store.familyIndexes[j]
+			}
+			columns[header] = column
+		}
+		indexes := make([]int, len(layout.headers))
+		shared := false
+		for j, header := range layout.headers {
+			if column, ok := columns[header]; ok && column >= 0 {
+				indexes[j] = column
+				shared = true
+			} else {
+				indexes[j] = -1
+			}
+		}
+		if shared {
+			aligned = append(aligned, store.familyView(layout, indexes))
+		}
+	}
+	if aligned == nil {
+		return m
+	}
+	view := *m
+	view.stores = aligned
+	return &view
 }
 
 // WriteAll writes out metrics from the underlying stores to the given writer.
@@ -102,11 +275,30 @@ func (m MetricsWriter) WriteAll(w io.Writer) error {
 		*snapshot = objects[:0]
 		snapshotPool.Put(snapshot)
 	}()
+	// Group adjacent objects with the same layout. In the usual case all
+	// stores share one range and no per-object mapping is needed.
+	type group struct {
+		start, end int
+		indexes    []int
+	}
+	var groups []group
+	first := 0
 	for _, s := range m.stores {
+		if m.gateInitialSync && !s.hasSynced() {
+			continue
+		}
+		start := len(objects)
 		s.metrics.Range(func(_ any, value any) bool {
 			objects = append(objects, value.([][]byte))
 			return true
 		})
+		if s.familyIndexes != nil && len(objects) > start {
+			if start > first {
+				groups = append(groups, group{first, start, nil})
+			}
+			groups = append(groups, group{start, len(objects), s.familyIndexes})
+			first = len(objects)
+		}
 	}
 
 	// Headers describe the families written below, so nothing is written
@@ -134,14 +326,27 @@ func (m MetricsWriter) WriteAll(w io.Writer) error {
 			}
 		}
 
-		for _, families := range objects {
-			family := families[i]
-			// Families with no metrics render to nothing. Skipping them saves
-			// a call through the (possibly gzip-wrapped) response writer per
-			// object, which adds up for families most objects do not have.
-			if len(family) == 0 {
-				continue
+		for _, g := range groups {
+			column := i
+			if g.indexes != nil {
+				column = g.indexes[i]
 			}
+			if column >= 0 {
+				if err := writeFamily(w, objects[g.start:g.end], column); err != nil {
+					return err
+				}
+			}
+		}
+		if err := writeFamily(w, objects[first:], i); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeFamily(w io.Writer, objects [][][]byte, column int) error {
+	for _, families := range objects {
+		if family := families[column]; len(family) != 0 {
 			if _, err := w.Write(family); err != nil {
 				return fmt.Errorf("failed to write metrics family: %w", err)
 			}
@@ -232,13 +437,19 @@ func SanitizeHeaders(contentType expfmt.Format, writers MetricsWriterList) Metri
 	clonedWriters := make(MetricsWriterList, 0, len(writers))
 	for _, writer := range writers {
 		clonedStores := make([]*MetricsStore, 0, len(writer.stores))
-		for i, store := range writer.stores {
+		var metricNames []string
+		for _, store := range writer.stores {
+			if writer.gateInitialSync && !store.hasSynced() {
+				continue
+			}
 			clonedStore := &MetricsStore{
 				metrics:               store.metrics,
+				familyIndexes:         store.familyIndexes,
 				lastResourceVersion:   store.lastResourceVersion,
 				lastResourceVersionMu: store.lastResourceVersionMu,
 			}
-			if i == 0 {
+			if len(clonedStores) == 0 {
+				metricNames = store.metricNames
 				clonedHeaders := make([]string, len(store.headers))
 				if isTextPlain {
 					copy(clonedHeaders, store.headersTextPlain)
@@ -253,7 +464,6 @@ func SanitizeHeaders(contentType expfmt.Format, writers MetricsWriterList) Metri
 		// Deduplicate and rewrite headers on the cloned store in the same pass.
 		if len(clonedStores) > 0 {
 			headers := clonedStores[0].headers
-			metricNames := writer.stores[0].metricNames
 			for i, mName := range metricNames {
 				if headers[i] == "" {
 					continue

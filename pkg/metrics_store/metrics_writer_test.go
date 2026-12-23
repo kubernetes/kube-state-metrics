@@ -743,3 +743,42 @@ func BenchmarkWriteAll(b *testing.B) {
 		}
 	}
 }
+
+func TestMixedNamespaceFamilyLayout(t *testing.T) {
+	makeStore := func(value int, names ...string) *MetricsStore {
+		var headers []string
+		var samples [][]byte
+		for _, name := range names {
+			headers = append(headers, "# TYPE "+name+" gauge\n")
+			samples = append(samples, []byte(fmt.Sprintf("%s %d\n", name, value)))
+		}
+		s := NewMetricsStore(headers, nil)
+		s.metrics.Store("object", samples)
+		s.CompleteInitialSync()
+		return s
+	}
+	old := makeStore(1, "removed", "b", "a")
+	current := makeStore(2, "a", "added", "b")
+	other := makeStore(3, "b")
+	original := NewMetricsWriter("pods", old, current, other)
+	view := original.WithFamilyLayout(current)
+	want := "# TYPE a gauge\na 1\na 2\n# TYPE added gauge\nadded 2\n# TYPE b gauge\nb 1\nb 2\nb 3\n"
+	for _, format := range []expfmt.FormatType{expfmt.TypeTextPlain, expfmt.TypeOpenMetrics} {
+		gated, _ := (MetricsWriterList{view}).WithInitialSyncGates()
+		w := SanitizeHeaders(expfmt.NewFormat(format), gated)[0]
+		var out strings.Builder
+		if err := w.WriteAll(&out); err != nil {
+			t.Fatal(err)
+		}
+		if out.String() != want {
+			t.Fatalf("mixed layout %v: got %q, want %q", format, out.String(), want)
+		}
+	}
+	if original.stores[0] != old || old.familyIndexes != nil {
+		t.Fatal("alignment changed the original snapshot")
+	}
+	disjoint := view.WithFamilyLayout(makeStore(4, "removed"))
+	if (MetricsWriterList{disjoint}).HasSyncedStores() {
+		t.Fatal("a removed family reappeared after a second filter change")
+	}
+}

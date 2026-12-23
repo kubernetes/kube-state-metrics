@@ -29,6 +29,8 @@ import (
 	"testing"
 	"time"
 
+	metricsstore "k8s.io/kube-state-metrics/v2/pkg/metrics_store"
+
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -36,7 +38,6 @@ import (
 	"k8s.io/client-go/rest"
 
 	ksmtypes "k8s.io/kube-state-metrics/v2/pkg/builder/types"
-	metricsstore "k8s.io/kube-state-metrics/v2/pkg/metrics_store"
 	"k8s.io/kube-state-metrics/v2/pkg/options"
 )
 
@@ -104,7 +105,9 @@ func TestParseResources(t *testing.T) {
 func TestServeHTTPGzipWrapsOnce(t *testing.T) {
 	// No writers are needed: the response is wrapped before any are consulted,
 	// and an empty gzip stream is still a valid one.
-	handler := New(&options.Options{}, fake.NewSimpleClientset(), &stubStoreBuilder{}, true)
+	opts := options.NewOptions()
+	opts.StoreSyncTimeout = 0
+	handler := New(opts, fake.NewSimpleClientset(), &stubStoreBuilder{}, true)
 	handler.ConfigureSharding(context.Background(), 0, 1)
 
 	for _, acceptEncoding := range []string{"gzip", "gzip, gzip", "gzip;q=1.0, gzip"} {
@@ -155,8 +158,10 @@ func TestServeHTTPUnavailableUntilShardingConfigured(t *testing.T) {
 // A scrape must not see sharding as configured before the first writers are
 // built, or it would get an empty 200 instead of a 503.
 func TestConfigureShardingBuildsBeforeReady(t *testing.T) {
+	opts := options.NewOptions()
+	opts.StoreSyncTimeout = 0
 	stub := &stubStoreBuilder{}
-	handler := New(&options.Options{}, fake.NewSimpleClientset(), stub, false)
+	handler := New(opts, fake.NewSimpleClientset(), stub, false)
 	// Build runs with mtx held, so the field can be read directly.
 	stub.onBuild = func() {
 		if handler.shardingConfigured {
@@ -175,8 +180,10 @@ func TestConfigureShardingBuildsBeforeReady(t *testing.T) {
 // the shard is known. That must not build writers with the static default
 // sharding, which would serve every object and duplicate series across shards.
 func TestConfigureStoreWaitsForAutosharding(t *testing.T) {
+	opts := &options.Options{Pod: "ksm-0", Namespace: "ns"}
+	opts.StoreSyncTimeout = 0
 	stub := &stubStoreBuilder{}
-	handler := New(&options.Options{Pod: "ksm-0", Namespace: "ns"}, fake.NewSimpleClientset(), stub, false)
+	handler := New(opts, fake.NewSimpleClientset(), stub, false)
 
 	if err := handler.ConfigureStore(context.Background(), func(ksmtypes.BuilderInterface) error { return nil }); err != nil {
 		t.Fatal(err)
@@ -191,6 +198,7 @@ func TestConfigureStoreWaitsForAutosharding(t *testing.T) {
 	}
 
 	handler.ConfigureSharding(context.Background(), 1, 2)
+	waitForRebuildIdle(t, handler)
 
 	if got := stub.buildCount.Load(); got != 1 {
 		t.Fatalf("expected one build once sharding is configured, got %d", got)

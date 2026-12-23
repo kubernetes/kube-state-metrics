@@ -27,6 +27,12 @@ import (
 )
 
 func TestServiceAccountStore(t *testing.T) {
+	const deletionHeaders = `
+			# HELP kube_serviceaccount_deletion_timestamp Unix deletion timestamp
+			# TYPE kube_serviceaccount_deletion_timestamp gauge
+			# HELP kube_serviceaccount_deleted (Deprecated since v2.22.0) Unix deletion timestamp
+			# TYPE kube_serviceaccount_deleted gauge
+	`
 	cases := []generateMetricsTestCase{
 		{
 			Obj: &v1.ServiceAccount{
@@ -58,23 +64,22 @@ func TestServiceAccountStore(t *testing.T) {
 			},
 			AllowAnnotationsList: []string{"example.test/team"},
 			AllowLabelsList:      []string{"app"},
-			Want: `
+			Want: deletionHeaders + `
 			# HELP kube_serviceaccount_info Information about a service account
 			# HELP kube_serviceaccount_created Unix creation timestamp
-			# HELP kube_serviceaccount_deleted Unix deletion timestamp
 			# HELP kube_serviceaccount_secret Secret being referenced by a service account
 			# HELP kube_serviceaccount_image_pull_secret Secret being referenced by a service account for the purpose of pulling images
 			# HELP kube_serviceaccount_annotations Kubernetes annotations converted to Prometheus labels.
 			# HELP kube_serviceaccount_labels Kubernetes labels converted to Prometheus labels.
 			# TYPE kube_serviceaccount_info gauge
 			# TYPE kube_serviceaccount_created gauge
-			# TYPE kube_serviceaccount_deleted gauge
 			# TYPE kube_serviceaccount_secret gauge
 			# TYPE kube_serviceaccount_annotations gauge
 			# TYPE kube_serviceaccount_labels gauge
             # TYPE kube_serviceaccount_image_pull_secret gauge
 			kube_serviceaccount_info{namespace="serviceAccountNS",serviceaccount="serviceAccountName",uid="serviceAccountUID",automount_token="true"} 1
 			kube_serviceaccount_created{namespace="serviceAccountNS",serviceaccount="serviceAccountName"} 1.5e+09
+			kube_serviceaccount_deletion_timestamp{namespace="serviceAccountNS",serviceaccount="serviceAccountName"} 3e+09
 			kube_serviceaccount_deleted{namespace="serviceAccountNS",serviceaccount="serviceAccountName"} 3e+09
 			kube_serviceaccount_secret{namespace="serviceAccountNS",serviceaccount="serviceAccountName",name="secretName"} 1
 			kube_serviceaccount_image_pull_secret{namespace="serviceAccountNS",serviceaccount="serviceAccountName",name="imagePullSecretName"} 1
@@ -83,12 +88,23 @@ func TestServiceAccountStore(t *testing.T) {
 			MetricNames: []string{
 				"kube_serviceaccount_info",
 				"kube_serviceaccount_created",
+				"kube_serviceaccount_deletion_timestamp",
 				"kube_serviceaccount_deleted",
 				"kube_serviceaccount_secret",
 				"kube_serviceaccount_image_pull_secret",
 				"kube_serviceaccount_annotations",
 				"kube_serviceaccount_labels",
 			},
+		},
+		{
+			Obj:         &v1.ServiceAccount{},
+			Want:        deletionHeaders,
+			MetricNames: []string{"kube_serviceaccount_deletion_timestamp", "kube_serviceaccount_deleted"},
+		},
+		{
+			Obj:         &v1.ServiceAccount{DeletionTimestamp: &metav1.Time{}},
+			Want:        deletionHeaders,
+			MetricNames: []string{"kube_serviceaccount_deletion_timestamp", "kube_serviceaccount_deleted"},
 		},
 	}
 	for i, c := range cases {

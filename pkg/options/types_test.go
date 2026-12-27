@@ -17,6 +17,7 @@ limitations under the License.
 package options
 
 import (
+	"errors"
 	"reflect"
 	"testing"
 
@@ -516,6 +517,58 @@ func TestLabelsAllowListSet(t *testing.T) {
 		if !reflect.DeepEqual(*lal, test.Wanted) {
 			t.Errorf("Test error for Desc: %s\n Want: \n%+v\n Got: \n%#+v", test.Desc, test.Wanted, *lal)
 		}
+	}
+}
+
+func TestLabelsAllowListSetRepeated(t *testing.T) {
+	tests := []struct {
+		Desc   string
+		Values []string
+		Wanted LabelsAllowList
+		err    error
+	}{
+		{
+			Desc:   "different resources",
+			Values: []string{"pods=[a]", "nodes=[b]"},
+			Wanted: LabelsAllowList{"pods": {"a"}, "nodes": {"b"}},
+		},
+		{
+			Desc:   "same resource",
+			Values: []string{"pods=[a]", "pods=[b]"},
+			Wanted: LabelsAllowList{"pods": {"a", "b"}},
+		},
+		{
+			Desc:   "same resource in one value",
+			Values: []string{"pods=[a],pods=[b]"},
+			Wanted: LabelsAllowList{"pods": {"a", "b"}},
+		},
+		{
+			Desc:   "empty labels keep the existing ones",
+			Values: []string{"pods=[a]", "pods=[]"},
+			Wanted: LabelsAllowList{"pods": {"a"}},
+		},
+		{
+			Desc:   "[invalid] second value does not change the list",
+			Values: []string{"pods=[a]", "pods=[b],nodes"},
+			Wanted: LabelsAllowList{"pods": {"a"}},
+			err:    errLabelsAllowListFormat,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.Desc, func(t *testing.T) {
+			lal := LabelsAllowList{}
+			var err error
+			for _, value := range test.Values {
+				err = lal.Set(value)
+			}
+			if !errors.Is(err, test.err) {
+				t.Errorf("Expected error %v, got %v", test.err, err)
+			}
+			if !reflect.DeepEqual(lal, test.Wanted) {
+				t.Errorf("Expected %v, got %v", map[string][]string(test.Wanted), map[string][]string(lal))
+			}
+		})
 	}
 }
 

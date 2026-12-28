@@ -17,22 +17,29 @@ limitations under the License.
 package watch
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	v1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/tools/cache"
+	"k8s.io/klog/v2"
 
 	"k8s.io/kube-state-metrics/v2/pkg/metric"
 	metricsstore "k8s.io/kube-state-metrics/v2/pkg/metrics_store"
@@ -268,5 +275,75 @@ func TestObjectLimitAppliesToWatch(t *testing.T) {
 	}
 	if got := strings.Count(buf.String(), "kube_pod_test{"); got != limit {
 		t.Fatalf("store holds %d objects, want %d", got, limit)
+	}
+}
+
+type errListerWatcher struct {
+	err error
+}
+
+func (e *errListerWatcher) List(_ metav1.ListOptions) (runtime.Object, error) {
+	return nil, e.err
+}
+
+func (e *errListerWatcher) Watch(_ metav1.ListOptions) (watch.Interface, error) {
+	return nil, e.err
+}
+
+// syncBuffer can be read while klog writes to it from other goroutines, such
+// as reflectors that earlier tests in this package left running.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) count(s string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return strings.Count(b.buf.String(), s)
+}
+
+func TestListForbiddenLogsHintOnce(t *testing.T) {
+	var out syncBuffer
+	klog.LogToStderr(false)
+	klog.SetOutput(&out)
+	t.Cleanup(func() {
+		klog.SetOutput(os.Stderr)
+		klog.LogToStderr(true)
+	})
+
+	list := func(lw cache.ListerWatcher, want error) {
+		t.Helper()
+		if _, err := lw.List(metav1.ListOptions{}); !errors.Is(err, want) {
+			t.Fatalf("List() error = %v, want %v", err, want)
+		}
+	}
+
+	other := apierrors.NewInternalError(errors.New("etcdserver: request timed out"))
+	otherLW := newTestListerWatcher(&errListerWatcher{err: other}, 0)
+	list(otherLW, other)
+	list(otherLW, other)
+	if got := out.count("--namespaces"); got != 0 {
+		t.Fatalf("hint logged for an error that is not forbidden: %d occurrences", got)
+	}
+
+	forbidden := apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, "",
+		errors.New(`User "system:serviceaccount:ksm:kube-state-metrics" cannot list resource "pods" in API group "" at the cluster scope`))
+	lw := newTestListerWatcher(&errListerWatcher{err: forbidden}, 0)
+	list(lw, forbidden)
+	first := out.count("--namespaces")
+	if first == 0 {
+		t.Fatal("no hint logged for a forbidden list")
+	}
+	list(lw, forbidden)
+	list(lw, forbidden)
+	if got := out.count("--namespaces"); got != first {
+		t.Errorf("hint logged again on later forbidden lists: %d occurrences, want %d", got, first)
 	}
 }

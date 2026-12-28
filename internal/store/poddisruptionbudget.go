@@ -196,6 +196,22 @@ func podDisruptionBudgetMetricFamilies(allowAnnotationsList, allowLabelsList []s
 			}),
 		),
 		*generator.NewFamilyGeneratorWithStability(
+			"kube_poddisruptionbudget_metadata_generation",
+			"Sequence number representing a specific generation of the desired state.",
+			metric.Gauge,
+			basemetrics.ALPHA,
+			"",
+			wrapPodDisruptionBudgetFunc(func(p *policyv1.PodDisruptionBudget) *metric.Family {
+				return &metric.Family{
+					Metrics: []*metric.Metric{
+						{
+							Value: float64(p.Generation),
+						},
+					},
+				}
+			}),
+		),
+		*generator.NewFamilyGeneratorWithStability(
 			"kube_poddisruptionbudget_deletion_timestamp",
 			"Unix deletion timestamp",
 			metric.Gauge,

@@ -34,6 +34,8 @@ func TestNamespaceStore(t *testing.T) {
 		# TYPE kube_namespace_annotations gauge
 		# HELP kube_namespace_created [STABLE] Unix creation timestamp
 		# TYPE kube_namespace_created gauge
+		# HELP kube_namespace_deletion_timestamp Unix deletion timestamp
+		# TYPE kube_namespace_deletion_timestamp gauge
 		# HELP kube_namespace_labels [STABLE] Kubernetes labels converted to Prometheus labels.
 		# TYPE kube_namespace_labels gauge
 		# HELP kube_namespace_status_phase [STABLE] kubernetes namespace status phase.
@@ -60,7 +62,8 @@ func TestNamespaceStore(t *testing.T) {
 		},
 		{
 			Obj: &v1.Namespace{
-				Name: "nsTerminateTest",
+				Name:              "nsTerminateTest",
+				DeletionTimestamp: &metav1.Time{Time: time.Unix(1500000000, 0)},
 				Spec: v1.NamespaceSpec{
 					Finalizers: []v1.FinalizerName{v1.FinalizerKubernetes},
 				},
@@ -69,6 +72,7 @@ func TestNamespaceStore(t *testing.T) {
 				},
 			},
 			Want: metadata + `
+				kube_namespace_deletion_timestamp{namespace="nsTerminateTest"} 1.5e+09
 				kube_namespace_status_phase{namespace="nsTerminateTest",phase="Active"} 0
 				kube_namespace_status_phase{namespace="nsTerminateTest",phase="Terminating"} 1
 `,

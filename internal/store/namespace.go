@@ -69,6 +69,26 @@ func namespaceMetricFamilies(allowAnnotationsList, allowLabelsList []string) []g
 			}),
 		),
 		*generator.NewFamilyGeneratorWithStability(
+			"kube_namespace_deletion_timestamp",
+			"Unix deletion timestamp",
+			metric.Gauge,
+			basemetrics.ALPHA,
+			"",
+			wrapNamespaceFunc(func(n *v1.Namespace) *metric.Family {
+				ms := []*metric.Metric{}
+
+				if !n.DeletionTimestamp.IsZero() {
+					ms = append(ms, &metric.Metric{
+						Value: float64(n.DeletionTimestamp.Unix()),
+					})
+				}
+
+				return &metric.Family{
+					Metrics: ms,
+				}
+			}),
+		),
+		*generator.NewFamilyGeneratorWithStability(
 			descNamespaceAnnotationsName,
 			descNamespaceAnnotationsHelp,
 			metric.Gauge,

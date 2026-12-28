@@ -29,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -39,6 +40,42 @@ import (
 	metricsstore "k8s.io/kube-state-metrics/v2/pkg/metrics_store"
 	"k8s.io/kube-state-metrics/v2/pkg/options"
 )
+
+func TestShardingSettingsFromStatefulSet(t *testing.T) {
+	replicas := int32(2)
+	tests := []struct {
+		name      string
+		replicas  *int32
+		ordinals  *appsv1.StatefulSetOrdinals
+		pod       string
+		wantShard int32
+		wantTotal int
+		wantErr   bool
+	}{
+		{name: "default ordinals", replicas: &replicas, pod: "ksm-1", wantShard: 1, wantTotal: 2},
+		{name: "default replicas", pod: "ksm-0", wantShard: 0, wantTotal: 1},
+		{name: "start at zero", replicas: &replicas, ordinals: &appsv1.StatefulSetOrdinals{}, pod: "ksm-1", wantShard: 1, wantTotal: 2},
+		{name: "first pod with a start ordinal", replicas: &replicas, ordinals: &appsv1.StatefulSetOrdinals{Start: 5}, pod: "ksm-5", wantShard: 0, wantTotal: 2},
+		{name: "last pod with a start ordinal", replicas: &replicas, ordinals: &appsv1.StatefulSetOrdinals{Start: 5}, pod: "ksm-6", wantShard: 1, wantTotal: 2},
+		{name: "pod below the start ordinal", replicas: &replicas, ordinals: &appsv1.StatefulSetOrdinals{Start: 5}, pod: "ksm-4", wantErr: true},
+		{name: "pod without an ordinal", replicas: &replicas, pod: "ksm-abc", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ss := &appsv1.StatefulSet{
+				ObjectMeta: metav1.ObjectMeta{Name: "ksm"},
+				Spec:       appsv1.StatefulSetSpec{Replicas: tt.replicas, Ordinals: tt.ordinals},
+			}
+			shard, total, err := shardingSettingsFromStatefulSet(ss, tt.pod)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if shard != tt.wantShard || total != tt.wantTotal {
+				t.Errorf("got shard %d of %d, want %d of %d", shard, total, tt.wantShard, tt.wantTotal)
+			}
+		})
+	}
+}
 
 func TestParseResources(t *testing.T) {
 	tests := []struct {

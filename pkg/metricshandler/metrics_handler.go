@@ -448,6 +448,17 @@ func shardingSettingsFromStatefulSet(ss *appsv1.StatefulSet, podName string) (no
 		return 0, 0, fmt.Errorf("detecting Pod nominal: %w", err)
 	}
 
+	// Pods are numbered from spec.ordinals.start, shards from zero.
+	if ss.Spec.Ordinals != nil {
+		start := ss.Spec.Ordinals.Start
+		if nominal < start {
+			// The StatefulSet controller removes such a Pod, e.g. after the
+			// start ordinal was raised, so there is no shard to assign to it.
+			return 0, 0, fmt.Errorf("ordinal %d of Pod %s is below the start ordinal %d of StatefulSet %s", nominal, podName, start, ss.Name)
+		}
+		nominal -= start
+	}
+
 	totalReplicas = 1
 	replicas := ss.Spec.Replicas
 	if replicas != nil {

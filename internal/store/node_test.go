@@ -276,6 +276,33 @@ func TestNodeStore(t *testing.T) {
 			`,
 			MetricNames: []string{"kube_node_spec_pod_cidrs"},
 		},
+		// Verify StatusBootID
+		{
+			Obj: &v1.Node{
+				Name: "127.0.0.1",
+				Status: v1.NodeStatus{
+					NodeInfo: v1.NodeSystemInfo{
+						BootID: "6f8d3c1e-2b7a-4c55-9d0e-1a2b3c4d5e6f",
+					},
+				},
+			},
+			Want: `
+				# HELP kube_node_status_boot_id The boot ID of a cluster node.
+				# TYPE kube_node_status_boot_id gauge
+				kube_node_status_boot_id{boot_id="6f8d3c1e-2b7a-4c55-9d0e-1a2b3c4d5e6f",node="127.0.0.1"} 1
+			`,
+			MetricNames: []string{"kube_node_status_boot_id"},
+		},
+		{
+			Obj: &v1.Node{
+				Name: "127.0.0.1",
+			},
+			Want: `
+				# HELP kube_node_status_boot_id The boot ID of a cluster node.
+				# TYPE kube_node_status_boot_id gauge
+			`,
+			MetricNames: []string{"kube_node_status_boot_id"},
+		},
 		{
 			Obj: &v1.Node{
 				Name: "127.0.0.1",

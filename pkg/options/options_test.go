@@ -29,6 +29,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	logsapi "k8s.io/component-base/logs/api/v1"
+	"k8s.io/klog/v2"
 )
 
 func TestOptionsParse(t *testing.T) {
@@ -372,5 +374,53 @@ func TestOptionsClone(t *testing.T) {
 	}
 	if opts.Port != 8080 {
 		t.Errorf("Port changed through clone: %d", opts.Port)
+	}
+}
+
+func TestApplyLoggingFormatKeepsVerbosity(t *testing.T) {
+	t.Cleanup(func() { _ = logsapi.ResetForTest(nil) })
+	opts := NewOptions()
+	cmd := &cobra.Command{}
+	opts.AddFlags(cmd)
+	if err := cmd.Flags().Parse([]string{"--logging-format=json", "-v=3"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := opts.ApplyLoggingFormat(); err != nil {
+		t.Fatal(err)
+	}
+
+	if !klog.V(3).Enabled() {
+		t.Error("expected -v=3 to survive switching to the json format")
+	}
+	if klog.V(4).Enabled() {
+		t.Error("expected verbosity 4 to stay disabled")
+	}
+}
+
+func TestApplyLoggingFormatRejectsFileOutput(t *testing.T) {
+	tests := [][]string{
+		{"--log_dir=/tmp"},
+		{"--log_file=/tmp/ksm.log"},
+		{"--logtostderr=false"},
+	}
+	for _, args := range tests {
+		t.Run(args[0], func(t *testing.T) {
+			opts := NewOptions()
+			cmd := &cobra.Command{}
+			opts.AddFlags(cmd)
+			t.Cleanup(func() {
+				for _, name := range []string{"log_dir", "log_file", "logtostderr"} {
+					f := cmd.Flags().Lookup(name)
+					_ = f.Value.Set(f.DefValue)
+				}
+			})
+			if err := cmd.Flags().Parse(append([]string{"--logging-format=json"}, args...)); err != nil {
+				t.Fatal(err)
+			}
+			if err := opts.ApplyLoggingFormat(); err == nil {
+				t.Errorf("expected an error for %v", args)
+			}
+		})
 	}
 }

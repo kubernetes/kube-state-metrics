@@ -31,6 +31,8 @@ import (
 
 	"github.com/prometheus/common/version"
 	"github.com/spf13/cobra"
+	logsapi "k8s.io/component-base/logs/api/v1"
+	_ "k8s.io/component-base/logs/json/register"
 	"k8s.io/klog/v2"
 	yaml "sigs.k8s.io/yaml/goyaml.v3"
 )
@@ -68,6 +70,7 @@ type Options struct {
 	TelemetryHost                           string   `yaml:"telemetry_host"`
 
 	Config                string `yaml:"-"`
+	LoggingFormat         string `yaml:"-"`
 	ContinueWithoutConfig bool   `yaml:"-"`
 
 	Namespaces              NamespaceList `yaml:"namespaces"`
@@ -224,6 +227,9 @@ func (o *Options) AddFlags(cmd *cobra.Command) {
 	// unreachable. Returning here aborts before Run and surfaces the error
 	// through Execute().
 	o.cmd.PreRunE = func(_ *cobra.Command, _ []string) error {
+		if err := o.ApplyLoggingFormat(); err != nil {
+			return err
+		}
 		return o.Validate()
 	}
 
@@ -279,6 +285,7 @@ func (o *Options) AddFlags(cmd *cobra.Command) {
 	o.cmd.Flags().IntVar(&o.TelemetryPort, "telemetry-port", 8081, `Port to expose kube-state-metrics self metrics on.`)
 	o.cmd.Flags().IntVar(&o.TotalShards, "total-shards", 1, "The total number of shards. Sharding is disabled when total shards is set to 1.")
 	o.cmd.Flags().StringVar(&o.Apiserver, "apiserver", "", `The URL of the apiserver to use as a master`)
+	o.cmd.Flags().StringVar(&o.LoggingFormat, "logging-format", "text", `Sets the logging format. Supported formats: "text" and "json"`)
 	o.cmd.Flags().BoolVar(&o.AuthFilter, "auth-filter", false, "If true, requires authentication and authorization through Kubernetes API to access metrics endpoints")
 	o.cmd.Flags().BoolVar(&o.AutoGoMemlimit, "auto-gomemlimit", false, "Automatically set GOMEMLIMIT to match container or system memory limit. (experimental)")
 	o.cmd.Flags().Float64Var(&o.AutoGoMemlimitRatio, "auto-gomemlimit-ratio", float64(0.9), "The ratio of reserved GOMEMLIMIT memory to the detected maximum container or system memory. (experimental)")
@@ -320,6 +327,44 @@ func (o *Options) Parse() error {
 // Usage is the function called when an error occurs while parsing flags.
 func (o *Options) Usage() {
 	_ = o.cmd.Flags().FlagUsages()
+}
+
+// ApplyLoggingFormat switches klog to the format set by --logging-format. The
+// default text format is left to klog itself so that the klog flags
+// (--log_dir, --logtostderr, ...) keep working.
+func (o *Options) ApplyLoggingFormat() error {
+	if o.LoggingFormat == logsapi.DefaultLogFormat {
+		return nil
+	}
+
+	for _, name := range []string{"log_dir", "log_file"} {
+		if o.flagValue(name) != "" {
+			return fmt.Errorf("--%s is not supported with --logging-format=%s", name, o.LoggingFormat)
+		}
+	}
+	if o.flagValue("logtostderr") == "false" {
+		return fmt.Errorf("--logtostderr=false is not supported with --logging-format=%s", o.LoggingFormat)
+	}
+
+	c := logsapi.NewLoggingConfiguration()
+	c.Format = o.LoggingFormat
+	// ValidateAndApply overwrites klog's -v with c.Verbosity, so seed it with
+	// the value the user passed.
+	if err := logsapi.VerbosityLevelPflag(&c.Verbosity).Set(o.flagValue("v")); err != nil {
+		return err
+	}
+	return logsapi.ValidateAndApply(c, nil)
+}
+
+func (o *Options) flagValue(name string) string {
+	if o.cmd == nil {
+		return ""
+	}
+	f := o.cmd.Flags().Lookup(name)
+	if f == nil {
+		return ""
+	}
+	return f.Value.String()
 }
 
 // Validate validates arguments

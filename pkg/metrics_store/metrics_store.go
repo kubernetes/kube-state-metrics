@@ -74,11 +74,11 @@ type MetricsStore struct {
 // Option configures a MetricsStore.
 type Option func(*MetricsStore)
 
-// WithObjectLimit limits the number of objects the store keeps. Once the limit
-// is reached, new objects are not stored until existing ones are deleted;
-// updates to objects already in the store are still applied. onDropped, if not
-// nil, is called for every add or update of an object that is not stored. A
-// limit of 0 disables it.
+// WithObjectLimit limits the number of objects the store keeps. Objects already
+// stored that still exist are kept, and new objects fill free slots. A relist
+// can change which objects are retained. Updates to stored objects are still
+// applied. onDropped, if not nil, is called for every add or update of an object
+// that is not stored. A limit of 0 disables it.
 func WithObjectLimit(limit int64, onDropped func()) Option {
 	return func(s *MetricsStore) {
 		s.objectLimit = limit

@@ -15,6 +15,7 @@ package discovery
 
 import (
 	"fmt"
+	"strconv"
 	"sync"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -24,19 +25,24 @@ import (
 type groupVersionKindPlural struct {
 	schema.GroupVersionKind
 	Plural string
+	// ClusterScoped is true when the CRD's spec.scope is Cluster.
+	ClusterScoped bool
 }
 
 func (g groupVersionKindPlural) String() string {
 	return fmt.Sprintf("%s/%s, Kind=%s, Plural=%s", g.Group, g.Version, g.Kind, g.Plural)
 }
 
+// gvkpKey includes the scope: if the informer misses a CRD deletion, a
+// replacement that only changes spec.scope is delivered as an update.
 func gvkpKey(gvkp groupVersionKindPlural) string {
-	return gvkp.GroupVersionKind.String() + "\x00" + gvkp.Plural
+	return gvkp.GroupVersionKind.String() + "\x00" + gvkp.Plural + "\x00" + strconv.FormatBool(gvkp.ClusterScoped)
 }
 
 type kindPlural struct {
-	Kind   string
-	Plural string
+	Kind          string
+	Plural        string
+	ClusterScoped bool
 }
 
 // CRDiscoverer provides a cache of the collected GVKs, along with helper utilities.
@@ -117,7 +123,7 @@ func (r *CRDiscoverer) clearMissingGVKWarningLocked(gvk schema.GroupVersionKind)
 
 // AppendToMap appends the given GVKs to the cache.
 // It returns true when at least one kind entry was added or an existing kind's
-// plural changed.
+// plural or scope changed.
 func (r *CRDiscoverer) AppendToMap(gvkps ...groupVersionKindPlural) bool {
 	changed := false
 	if r.Map == nil {
@@ -137,8 +143,9 @@ func (r *CRDiscoverer) AppendToMap(gvkps ...groupVersionKindPlural) bool {
 		for i, existing := range r.Map[gvkp.Group][gvkp.Version] {
 			if existing.Kind == gvkp.Kind {
 				alreadyExists = true
-				if existing.Plural != gvkp.Plural {
+				if existing.Plural != gvkp.Plural || existing.ClusterScoped != gvkp.ClusterScoped {
 					r.Map[gvkp.Group][gvkp.Version][i].Plural = gvkp.Plural
+					r.Map[gvkp.Group][gvkp.Version][i].ClusterScoped = gvkp.ClusterScoped
 					changed = true
 					r.replaceStopChan(gvkp.GroupVersionKind.String())
 				}
@@ -146,7 +153,7 @@ func (r *CRDiscoverer) AppendToMap(gvkps ...groupVersionKindPlural) bool {
 			}
 		}
 		if !alreadyExists {
-			r.Map[gvkp.Group][gvkp.Version] = append(r.Map[gvkp.Group][gvkp.Version], kindPlural{Kind: gvkp.Kind, Plural: gvkp.Plural})
+			r.Map[gvkp.Group][gvkp.Version] = append(r.Map[gvkp.Group][gvkp.Version], kindPlural{Kind: gvkp.Kind, Plural: gvkp.Plural, ClusterScoped: gvkp.ClusterScoped})
 			changed = true
 		}
 		if _, exists := r.GVKToReflectorStopChanMap[gvkp.GroupVersionKind.String()]; !exists {
@@ -238,7 +245,7 @@ func (r *CRDiscoverer) applyCRDUpdate(oldGVKPs, newGVKPs []groupVersionKindPlura
 	return changed
 }
 
-// equalGVKPSet reports whether a and b contain the same GVK+plural entries,
+// equalGVKPSet reports whether a and b contain the same GVK+plural+scope entries,
 // ignoring order.
 func equalGVKPSet(a, b []groupVersionKindPlural) bool {
 	if len(a) != len(b) {

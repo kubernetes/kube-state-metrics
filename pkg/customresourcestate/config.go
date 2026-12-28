@@ -169,6 +169,12 @@ type ConfigDecoder interface {
 	Decode(v any) (err error)
 }
 
+// resolvedResource is a Resource whose GVK was resolved against the discovered CRDs.
+type resolvedResource struct {
+	Resource
+	clusterScoped bool
+}
+
 // FromConfig decodes a configuration source into a slice of `customresource.RegistryFactory` that are ready to use.
 func FromConfig(decoder ConfigDecoder, discovererInstance *discovery.CRDiscoverer) (func() ([]customresource.RegistryFactory, error), error) {
 	var customResourceConfig Metrics
@@ -186,7 +192,7 @@ func FromConfig(decoder ConfigDecoder, discovererInstance *discovery.CRDiscovere
 	fn := func() (factories []customresource.RegistryFactory, err error) {
 		resources := customResourceConfig.Spec.Resources
 		// resolvedGVKPs will have the final list of GVKs, in addition to the resolved G** resources.
-		var resolvedGVKPs []Resource
+		var resolvedGVKPs []resolvedResource
 		for _, resource := range resources /* G** */ {
 			resolvedSet /* GVKPs */, err := discovererInstance.ResolveGVKToGVKPs(schema.GroupVersionKind(resource.GroupVersionKind))
 			if err != nil {
@@ -199,11 +205,12 @@ func FromConfig(decoder ConfigDecoder, discovererInstance *discovery.CRDiscovere
 				resource.GroupVersionKind = GroupVersionKind(resolved.GroupVersionKind)
 				// Set the plural name of the resource based on the extracted value from the same field in the CRD schema.
 				resource.ResourcePlural = resolved.Plural
-				resolvedGVKPs = append(resolvedGVKPs, resource)
+				resolvedGVKPs = append(resolvedGVKPs, resolvedResource{Resource: resource, clusterScoped: resolved.ClusterScoped})
 			}
 		}
-		for _, resource := range resolvedGVKPs {
-			factory, err := NewCustomResourceMetrics(resource)
+		for _, r := range resolvedGVKPs {
+			resource := r.Resource
+			factory, err := newCustomResourceMetrics(resource, r.clusterScoped)
 			if err != nil {
 				return nil, fmt.Errorf("failed to create metrics factory for %s: %w", resource.GroupVersionKind, err)
 			}

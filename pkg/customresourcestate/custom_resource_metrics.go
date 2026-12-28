@@ -40,12 +40,19 @@ type customResourceMetrics struct {
 	GroupVersionKind schema.GroupVersionKind
 	ResourceName     string
 	Families         []compiledFamily
+	// ClusterScoped is true when the custom resource is cluster-scoped.
+	ClusterScoped bool
 }
 
-var _ customresource.RegistryFactory = &customResourceMetrics{}
+var _ customresource.ClusterScopedRegistryFactory = &customResourceMetrics{}
 
 // NewCustomResourceMetrics creates a customresource.RegistryFactory from a configuration object.
+// The resource is treated as namespaced.
 func NewCustomResourceMetrics(resource Resource) (customresource.RegistryFactory, error) {
+	return newCustomResourceMetrics(resource, false)
+}
+
+func newCustomResourceMetrics(resource Resource, clusterScoped bool) (customresource.RegistryFactory, error) {
 	compiled, err := compile(resource)
 	if err != nil {
 		return nil, err
@@ -56,6 +63,7 @@ func NewCustomResourceMetrics(resource Resource) (customresource.RegistryFactory
 		GroupVersionKind: gvk,
 		Families:         compiled,
 		ResourceName:     resource.GetResourceName(),
+		ClusterScoped:    clusterScoped,
 	}, nil
 }
 
@@ -90,8 +98,19 @@ func (s customResourceMetrics) ExpectedType() any {
 	return &u
 }
 
+func (s customResourceMetrics) IsClusterScoped() bool {
+	return s.ClusterScoped
+}
+
 func (s customResourceMetrics) ListWatch(customResourceClient any, ns string, fieldSelector string) cache.ListerWatcher {
-	api := customResourceClient.(dynamic.NamespaceableResourceInterface).Namespace(ns)
+	client := customResourceClient.(dynamic.NamespaceableResourceInterface)
+	api := client.Namespace(ns)
+	if s.ClusterScoped {
+		// A cluster-scoped resource has no namespace, and the API server rejects
+		// the metadata.namespace field selector built from the namespace flags.
+		api = client
+		fieldSelector = ""
+	}
 	ctx := context.Background()
 	return &cache.ListWatch{
 		ListFunc: func(options metav1.ListOptions) (runtime.Object, error) {

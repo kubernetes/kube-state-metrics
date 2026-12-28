@@ -120,15 +120,16 @@ func wrapResourceClaimTemplateFunc(f func(*resourcev1.ResourceClaimTemplate) *me
 	}
 }
 
-func createResourceClaimTemplateListWatch(kubeClient clientset.Interface, ns string, fieldSelector string) cache.ListerWatcher {
+func createResourceClaimTemplateListWatch(ctx context.Context, kubeClient clientset.Interface, ns string, fieldSelector string) cache.ListerWatcher {
+	listCtx := ListWatchContext(ctx)
 	return &cache.ListWatch{
 		ListFunc: func(opts metav1.ListOptions) (runtime.Object, error) {
 			opts.FieldSelector = fieldSelector
-			return kubeClient.ResourceV1().ResourceClaimTemplates(ns).List(context.TODO(), opts)
+			return kubeClient.ResourceV1().ResourceClaimTemplates(ns).List(listCtx, opts)
 		},
 		WatchFunc: func(opts metav1.ListOptions) (watch.Interface, error) {
 			opts.FieldSelector = fieldSelector
-			return kubeClient.ResourceV1().ResourceClaimTemplates(ns).Watch(context.TODO(), opts)
+			return kubeClient.ResourceV1().ResourceClaimTemplates(ns).Watch(listCtx, opts)
 		},
 	}
 }

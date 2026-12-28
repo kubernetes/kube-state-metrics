@@ -301,6 +301,16 @@ type storeConfigurer interface {
 	ConfigureStore(ctx context.Context, configure func(ksmtypes.BuilderInterface) error) error
 }
 
+// asyncStoreConfigurer adapts the handler to the reconciler's store interface.
+// Discovery must be able to submit a newer change while the worker waits for sync.
+type asyncStoreConfigurer struct {
+	*metricshandler.MetricsHandler
+}
+
+func (s asyncStoreConfigurer) ConfigureStore(ctx context.Context, configure func(ksmtypes.BuilderInterface) error) error {
+	return s.ConfigureStoreAsync(ctx, configure)
+}
+
 // cacheReconciler rebuilds the custom resource stores when the discovery cache
 // changes in a way that affects them. Only the polling goroutine uses it, so its
 // state needs no lock.
@@ -314,6 +324,7 @@ type cacheReconciler struct {
 	// stop channel its reflectors were started with. It is compared on each tick
 	// to skip no-op rebuilds.
 	lastApplied map[string]chan struct{}
+	clients     map[string]any
 
 	// Failed rebuilds are retried with exponential backoff so a persistent error
 	// (e.g. an invalid custom resource state config) does not retry and log on
@@ -334,7 +345,7 @@ func (r *CRDiscoverer) PollForCacheUpdates(
 	t := time.NewTicker(Interval)
 	c := &cacheReconciler{
 		discoverer:       r,
-		store:            m,
+		store:            asyncStoreConfigurer{m},
 		factoryGenerator: factoryGenerator,
 		createClients: func(factories ...customresource.RegistryFactory) (map[string]any, error) {
 			return util.CreateCustomResourceClients(opts.Apiserver, opts.Kubeconfig, factories...)
@@ -411,6 +422,8 @@ func (c *cacheReconciler) generateMetrics(ctx context.Context, observedRevision 
 	// Update the list of enabled custom resources, and collect the stop channels
 	// that their reflectors will be started with.
 	var enabledCustomResources []string
+	var changed []customresource.RegistryFactory
+	clients := make(map[string]any, len(customFactories))
 	resolved := make(map[string]chan struct{}, len(customFactories))
 	for _, factory := range customFactories {
 		expectedType := factory.ExpectedType()
@@ -431,6 +444,14 @@ func (c *cacheReconciler) generateMetrics(ctx context.Context, observedRevision 
 			stopCh = observedStopChans[u.GroupVersionKind().String()]
 		}
 		resolved[gvrString] = stopCh
+		// Keep the existing client and factory for unchanged GVK lifetimes.
+		// Replacing either would invalidate a slow initial LIST on every
+		// unrelated discovery update.
+		if previous, ok := c.lastApplied[gvrString]; ok && previous == stopCh {
+			clients[gvrString] = c.clients[gvrString]
+		} else {
+			changed = append(changed, factory)
+		}
 	}
 	sort.Strings(enabledCustomResources)
 	// Rebuild only when either changed since the last rebuild:
@@ -453,11 +474,14 @@ func (c *cacheReconciler) generateMetrics(ctx context.Context, observedRevision 
 	}
 	// Create clients for discovered factories. Keep this outside ConfigureStore:
 	// client construction is slow and must not hold the metrics handler lock.
-	discoveredCustomResourceClients, err := c.createClients(customFactories...)
-	if err != nil {
-		// Preserve WasUpdated so a later tick retries.
-		return false, err
+	if len(changed) > 0 {
+		created, err := c.createClients(changed...)
+		if err != nil {
+			return false, err
+		}
+		maps.Copy(clients, created)
 	}
+	initialize := c.lastApplied == nil
 	// Apply builder config under the same lock Build() uses, then rebuild.
 	// Mutating the shared builder directly would race ConfigureSharding / BuildWriters.
 	if err := c.store.ConfigureStore(ctx, func(b ksmtypes.BuilderInterface) error {
@@ -465,18 +489,21 @@ func (c *cacheReconciler) generateMetrics(ctx context.Context, observedRevision 
 		if !ok {
 			return fmt.Errorf("builder does not support replacing custom resources")
 		}
-		b.WithCustomResourceClients(discoveredCustomResourceClients)
-		b.WithCustomResourceStoreFactories(customFactories...)
+		b.WithCustomResourceClients(clients)
+		b.WithCustomResourceStoreFactories(changed...)
 		if err := replacer.ReplaceEnabledCustomResources(enabledCustomResources); err != nil {
 			return err
 		}
-		b.WithGenerateCustomResourceStoresFunc(b.DefaultGenerateCustomResourceStoresFunc())
+		if initialize {
+			b.WithGenerateCustomResourceStoresFunc(b.DefaultGenerateCustomResourceStoresFunc())
+		}
 		return nil
 	}); err != nil {
 		// Preserve WasUpdated so a later tick retries.
 		return false, err
 	}
 	c.lastApplied = resolved
+	c.clients = clients
 	// Clear only the revision we applied. If discovery changed while clients
 	// were being created, leave the flag set for another reconciliation.
 	r.SafeWrite(func() {

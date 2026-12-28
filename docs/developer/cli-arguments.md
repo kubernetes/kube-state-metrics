@@ -84,6 +84,7 @@ Flags:
       --skip_headers                                         If true, avoid header prefixes in the log messages
       --skip_log_headers                                     If true, avoid headers when opening log files (no effect when -logtostderr=true)
       --stderrthreshold severity                             logs at or above this threshold go to stderr when writing to files and stderr (no effect when -logtostderr=true or -alsologtostderr=true unless -legacy_stderr_threshold_behavior=false) (default 2)
+      --store-sync-timeout duration                          Time to wait for an initial store sync. At startup, synced stores can serve after this timeout while other stores continue syncing. On rebuild, changed resources sync concurrently under one deadline. Keep live stores until their replacements sync. Timed-out resources retry with backoff. 0 skips the sync wait. (default 30s)
       --telemetry-host string                                Host to expose kube-state-metrics self metrics on. (default "::")
       --telemetry-port int                                   Port to expose kube-state-metrics self metrics on. (default 8081)
       --tls-config string                                    Path to the TLS configuration file
@@ -148,6 +149,7 @@ server_read_timeout: 30s
 | `server_read_timeout` | `--server-read-timeout` | duration |
 | `server_write_timeout` | `--server-write-timeout` | duration |
 | `shutdown_delay` | `--shutdown-delay` | duration |
+| `store_sync_timeout` | `--store-sync-timeout` | duration |
 | `shard` | `--shard` | integer |
 | `telemetry_host` | `--telemetry-host` | string |
 | `telemetry_port` | `--telemetry-port` | integer |

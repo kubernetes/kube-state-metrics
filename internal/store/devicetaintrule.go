@@ -211,13 +211,14 @@ func wrapDeviceTaintRuleFunc(f func(*resourcev1.DeviceTaintRule) *metric.Family)
 	}
 }
 
-func createDeviceTaintRuleListWatch(kubeClient clientset.Interface, _ string, _ string) cache.ListerWatcher {
+func createDeviceTaintRuleListWatch(ctx context.Context, kubeClient clientset.Interface, _ string, _ string) cache.ListerWatcher {
+	listCtx := ListWatchContext(ctx)
 	return &cache.ListWatch{
 		ListFunc: func(opts metav1.ListOptions) (runtime.Object, error) {
-			return kubeClient.ResourceV1().DeviceTaintRules().List(context.TODO(), opts)
+			return kubeClient.ResourceV1().DeviceTaintRules().List(listCtx, opts)
 		},
 		WatchFunc: func(opts metav1.ListOptions) (watch.Interface, error) {
-			return kubeClient.ResourceV1().DeviceTaintRules().Watch(context.TODO(), opts)
+			return kubeClient.ResourceV1().DeviceTaintRules().Watch(listCtx, opts)
 		},
 	}
 }

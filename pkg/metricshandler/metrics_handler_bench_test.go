@@ -138,3 +138,25 @@ func BenchmarkServeHTTP(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkPublishResources isolates writer publication from LIST and watch
+// traffic. Each pass replaces every resource between two scrape snapshots.
+func BenchmarkPublishResources(b *testing.B) {
+	const count = 1000
+	h := New(options.NewOptions(), nil, nil, false)
+	defer h.Close()
+	h.resourceStores = make(map[string]installedResource, count)
+	names := make([]string, count)
+	for i := range names {
+		names[i] = fmt.Sprintf("resource-%04d", i)
+		h.metricsWriters = append(h.metricsWriters, metricsstore.NewMetricsWriter(names[i]))
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		h.scrapeSnapshot()
+		h.retireRemovedResources(b.Context(), 0, names)
+		for _, name := range names {
+			h.publishResource(b.Context(), 0, name, nil, false, false)
+		}
+	}
+}

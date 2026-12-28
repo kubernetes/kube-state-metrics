@@ -18,6 +18,7 @@ package metricsstore
 
 import (
 	"runtime"
+	"slices"
 	"sync"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -26,6 +27,7 @@ import (
 	"k8s.io/client-go/tools/cache"
 
 	"k8s.io/kube-state-metrics/v2/pkg/metric"
+	generator "k8s.io/kube-state-metrics/v2/pkg/metric_generator"
 )
 
 var _ cache.TransformingStore = &MetricsStore{}
@@ -51,11 +53,13 @@ type MetricsStore struct {
 	// headers contains the header (TYPE and HELP) of each metric family. It is
 	// later on zipped with with their corresponding metric families in
 	// MetricStore.WriteAll().
-	headers []string
+	headers  []string
+	families []generator.FamilyGenerator
 
 	headersOpenMetrics []string
 	headersTextPlain   []string
 	metricNames        []string
+	familyIndexes      []int // read-only writer views map current headers to retained columns
 
 	// objectLimit is the maximum number of objects kept in the store, 0 means
 	// no limit. objectCount tracks the number of objects currently stored and
@@ -67,12 +71,20 @@ type MetricsStore struct {
 	// onObjectDropped is called for every add or update of an object that is
 	// not stored because objectLimit was reached.
 	onObjectDropped func()
+	initialSyncDone chan struct{}
+	initialSyncOnce sync.Once
 	// onReplace is called after each successful Replace.
 	onReplace func()
 }
 
 // Option configures a MetricsStore.
 type Option func(*MetricsStore)
+
+// WithFamilyGenerators shares the immutable definitions used to render the
+// store. Filters can depend on opt-in status and other fields absent from HELP.
+func WithFamilyGenerators(families []generator.FamilyGenerator) Option {
+	return func(s *MetricsStore) { s.families = families }
+}
 
 // WithObjectLimit limits the number of objects the store keeps. Once the limit
 // is reached, new objects are not stored until existing ones are deleted;
@@ -109,11 +121,38 @@ func NewMetricsStore(headers []string, generateFunc func(any) []metric.FamilyInt
 		metrics:               &sync.Map{},
 		lastResourceVersion:   &rv,
 		lastResourceVersionMu: &sync.RWMutex{},
+		initialSyncDone:       make(chan struct{}),
 	}
 	for _, opt := range opts {
 		opt(s)
 	}
 	return s
+}
+
+// SameFamilies reports whether two stores can share a writer. The writer
+// indexes every object's rendered families using the first store's headers.
+func (s *MetricsStore) SameFamilies(other *MetricsStore) bool {
+	return slices.Equal(s.headers, other.headers)
+}
+
+// CompleteInitialSync marks a store ready after Replace, or after its
+// custom generator has finished building it without a reflector.
+func (s *MetricsStore) CompleteInitialSync() {
+	s.initialSyncOnce.Do(func() { close(s.initialSyncDone) })
+}
+
+// InitialSyncDone closes when this store has finished initial population.
+func (s *MetricsStore) InitialSyncDone() <-chan struct{} {
+	return s.initialSyncDone
+}
+
+func (s *MetricsStore) hasSynced() bool {
+	select {
+	case <-s.initialSyncDone:
+		return true
+	default:
+		return false
+	}
 }
 
 // precomputeHeaders parses each header once at store construction, returning the
@@ -369,6 +408,7 @@ func (s *MetricsStore) Replace(list []any, resourceVersion string) error {
 	storeRendered(0)
 
 	s.setLastResourceVersion(resourceVersion)
+	s.CompleteInitialSync()
 	if s.onReplace != nil {
 		s.onReplace()
 	}

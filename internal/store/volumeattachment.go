@@ -31,20 +31,43 @@ import (
 	generator "k8s.io/kube-state-metrics/v2/pkg/metric_generator"
 )
 
-var (
-	descVolumeAttachmentLabelsName          = "kube_volumeattachment_labels"
-	descVolumeAttachmentLabelsHelp          = "Kubernetes labels converted to Prometheus labels."
-	descVolumeAttachmentLabelsDefaultLabels = []string{"volumeattachment"}
+var descVolumeAttachmentLabelsDefaultLabels = []string{"volumeattachment"}
 
-	volumeAttachmentMetricFamilies = []generator.FamilyGenerator{
+func volumeAttachmentMetricFamilies(allowAnnotationsList, allowLabelsList []string) []generator.FamilyGenerator {
+	return []generator.FamilyGenerator{
 		*generator.NewFamilyGeneratorWithStability(
-			descVolumeAttachmentLabelsName,
-			descVolumeAttachmentLabelsHelp,
+			"kube_volumeattachment_annotations",
+			"Kubernetes annotations converted to Prometheus labels.",
 			metric.Gauge,
 			basemetrics.ALPHA,
 			"",
 			wrapVolumeAttachmentFunc(func(va *storagev1.VolumeAttachment) *metric.Family {
-				labelKeys, labelValues := kubeMapToPrometheusLabels("label", va.Labels)
+				if len(allowAnnotationsList) == 0 {
+					return &metric.Family{}
+				}
+				annotationKeys, annotationValues := createPrometheusLabelKeysValues("annotation", va.Annotations, allowAnnotationsList)
+				return &metric.Family{
+					Metrics: []*metric.Metric{
+						{
+							LabelKeys:   annotationKeys,
+							LabelValues: annotationValues,
+							Value:       1,
+						},
+					},
+				}
+			}),
+		),
+		*generator.NewFamilyGeneratorWithStability(
+			"kube_volumeattachment_labels",
+			"Kubernetes labels converted to Prometheus labels.",
+			metric.Gauge,
+			basemetrics.ALPHA,
+			"",
+			wrapVolumeAttachmentFunc(func(va *storagev1.VolumeAttachment) *metric.Family {
+				if len(allowLabelsList) == 0 {
+					return &metric.Family{}
+				}
+				labelKeys, labelValues := createPrometheusLabelKeysValues("label", va.Labels, allowLabelsList)
 				return &metric.Family{
 					Metrics: []*metric.Metric{
 						{
@@ -151,7 +174,7 @@ var (
 			}),
 		),
 	}
-)
+}
 
 func wrapVolumeAttachmentFunc(f func(*storagev1.VolumeAttachment) *metric.Family) func(any) *metric.Family {
 	return func(obj any) *metric.Family {

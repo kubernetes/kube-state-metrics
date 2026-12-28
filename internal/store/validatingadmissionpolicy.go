@@ -31,10 +31,54 @@ import (
 	generator "k8s.io/kube-state-metrics/v2/pkg/metric_generator"
 )
 
-var (
-	descValidatingAdmissionPolicyDefaultLabels = []string{"validatingadmissionpolicy"}
+var descValidatingAdmissionPolicyDefaultLabels = []string{"validatingadmissionpolicy"}
 
-	validatingAdmissionPolicyMetricFamilies = []generator.FamilyGenerator{
+func validatingAdmissionPolicyMetricFamilies(allowAnnotationsList, allowLabelsList []string) []generator.FamilyGenerator {
+	return []generator.FamilyGenerator{
+		*generator.NewFamilyGeneratorWithStability(
+			"kube_validatingadmissionpolicy_annotations",
+			"Kubernetes annotations converted to Prometheus labels.",
+			metric.Gauge,
+			basemetrics.ALPHA,
+			"",
+			wrapValidatingAdmissionPolicyFunc(func(vap *admissionregistrationv1.ValidatingAdmissionPolicy) *metric.Family {
+				if len(allowAnnotationsList) == 0 {
+					return &metric.Family{}
+				}
+				annotationKeys, annotationValues := createPrometheusLabelKeysValues("annotation", vap.Annotations, allowAnnotationsList)
+				return &metric.Family{
+					Metrics: []*metric.Metric{
+						{
+							LabelKeys:   annotationKeys,
+							LabelValues: annotationValues,
+							Value:       1,
+						},
+					},
+				}
+			}),
+		),
+		*generator.NewFamilyGeneratorWithStability(
+			"kube_validatingadmissionpolicy_labels",
+			"Kubernetes labels converted to Prometheus labels.",
+			metric.Gauge,
+			basemetrics.ALPHA,
+			"",
+			wrapValidatingAdmissionPolicyFunc(func(vap *admissionregistrationv1.ValidatingAdmissionPolicy) *metric.Family {
+				if len(allowLabelsList) == 0 {
+					return &metric.Family{}
+				}
+				labelKeys, labelValues := createPrometheusLabelKeysValues("label", vap.Labels, allowLabelsList)
+				return &metric.Family{
+					Metrics: []*metric.Metric{
+						{
+							LabelKeys:   labelKeys,
+							LabelValues: labelValues,
+							Value:       1,
+						},
+					},
+				}
+			}),
+		),
 		*generator.NewFamilyGeneratorWithStability(
 			"kube_validatingadmissionpolicy_info",
 			"Information about the ValidatingAdmissionPolicy.",
@@ -82,7 +126,7 @@ var (
 			}),
 		),
 	}
-)
+}
 
 func createValidatingAdmissionPolicyListWatch(kubeClient clientset.Interface, _ string, _ string) cache.ListerWatcher {
 	return &cache.ListWatch{

@@ -145,7 +145,7 @@ func collectStableMetrics(t *testing.T) []stableMetricEntry {
 	all = append(all, jobMetricFamilies(empty, empty)...)
 	all = append(all, leaseMetricFamilies...)
 	all = append(all, limitRangeMetricFamilies...)
-	all = append(all, mutatingWebhookConfigurationMetricFamilies...)
+	all = append(all, mutatingWebhookConfigurationMetricFamilies(empty, empty)...)
 	all = append(all, namespaceMetricFamilies(empty, empty)...)
 	all = append(all, networkPolicyMetricFamilies(empty, empty)...)
 	all = append(all, nodeMetricFamilies(empty, empty)...)
@@ -163,8 +163,8 @@ func collectStableMetrics(t *testing.T) []stableMetricEntry {
 	all = append(all, serviceAccountMetricFamilies(empty, empty)...)
 	all = append(all, statefulSetMetricFamilies(empty, empty)...)
 	all = append(all, storageClassMetricFamilies(empty, empty)...)
-	all = append(all, validatingWebhookConfigurationMetricFamilies...)
-	all = append(all, volumeAttachmentMetricFamilies...)
+	all = append(all, validatingWebhookConfigurationMetricFamilies(empty, empty)...)
+	all = append(all, volumeAttachmentMetricFamilies(empty, empty)...)
 
 	var stable []stableMetricEntry
 	for _, fg := range all {

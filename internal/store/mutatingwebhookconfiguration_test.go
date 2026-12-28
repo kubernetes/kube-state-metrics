@@ -92,11 +92,45 @@ func TestMutatingWebhookConfigurationStore(t *testing.T) {
 			`,
 			MetricNames: []string{"kube_mutatingwebhookconfiguration_webhook_clientconfig_service"},
 		},
+		{
+			AllowAnnotationsList: []string{"example.com/team"},
+			AllowLabelsList:      []string{"app"},
+			Obj: &admissionregistrationv1.MutatingWebhookConfiguration{
+				Name:        "allowlist",
+				Annotations: map[string]string{"example.com/team": "sig", "other": "not-allowed"},
+				Labels:      map[string]string{"app": "foobar", "other": "not-allowed"},
+			},
+			Want: `
+				# HELP kube_mutatingwebhookconfiguration_annotations Kubernetes annotations converted to Prometheus labels.
+				# HELP kube_mutatingwebhookconfiguration_labels Kubernetes labels converted to Prometheus labels.
+				# TYPE kube_mutatingwebhookconfiguration_annotations gauge
+				# TYPE kube_mutatingwebhookconfiguration_labels gauge
+				kube_mutatingwebhookconfiguration_annotations{annotation_example_com_team="sig",mutatingwebhookconfiguration="allowlist"} 1
+				kube_mutatingwebhookconfiguration_labels{label_app="foobar",mutatingwebhookconfiguration="allowlist"} 1
+				`,
+			MetricNames: []string{"kube_mutatingwebhookconfiguration_annotations", "kube_mutatingwebhookconfiguration_labels"},
+		},
+		{
+			// Without allowlists, no annotations or labels are exposed.
+			Obj: &admissionregistrationv1.MutatingWebhookConfiguration{
+				Name:        "no-allowlist",
+				Annotations: map[string]string{"example.com/team": "sig"},
+				Labels:      map[string]string{"app": "foobar"},
+			},
+			Want: `
+				# HELP kube_mutatingwebhookconfiguration_annotations Kubernetes annotations converted to Prometheus labels.
+				# HELP kube_mutatingwebhookconfiguration_labels Kubernetes labels converted to Prometheus labels.
+				# TYPE kube_mutatingwebhookconfiguration_annotations gauge
+				# TYPE kube_mutatingwebhookconfiguration_labels gauge
+				`,
+			MetricNames: []string{"kube_mutatingwebhookconfiguration_annotations", "kube_mutatingwebhookconfiguration_labels"},
+		},
 	}
 	for i, c := range cases {
-		c.Func = generator.ComposeMetricGenFuncs(mutatingWebhookConfigurationMetricFamilies)
-		c.Headers = generator.ExtractMetricFamilyHeaders(mutatingWebhookConfigurationMetricFamilies)
-		c.FamilyGens = mutatingWebhookConfigurationMetricFamilies
+		families := mutatingWebhookConfigurationMetricFamilies(c.AllowAnnotationsList, c.AllowLabelsList)
+		c.Func = generator.ComposeMetricGenFuncs(families)
+		c.Headers = generator.ExtractMetricFamilyHeaders(families)
+		c.FamilyGens = families
 		if err := c.run(); err != nil {
 			t.Errorf("unexpected collecting result in %vth run:\n%s", i, err)
 		}

@@ -40,7 +40,8 @@ func serviceAccountMetricFamilies(allowAnnotationsList, allowLabelsList []string
 	return []generator.FamilyGenerator{
 		createServiceAccountInfoFamilyGenerator(),
 		createServiceAccountCreatedFamilyGenerator(),
-		createServiceAccountDeletedFamilyGenerator(),
+		createServiceAccountDeletionTimestampFamilyGenerator("kube_serviceaccount_deletion_timestamp", ""),
+		createServiceAccountDeletionTimestampFamilyGenerator("kube_serviceaccount_deleted", "v2.22.0"),
 		createServiceAccountSecretFamilyGenerator(),
 		createServiceAccountImagePullSecretFamilyGenerator(),
 		createServiceAccountAnnotationsGenerator(allowAnnotationsList),
@@ -98,13 +99,13 @@ func createServiceAccountCreatedFamilyGenerator() generator.FamilyGenerator {
 	)
 }
 
-func createServiceAccountDeletedFamilyGenerator() generator.FamilyGenerator {
+func createServiceAccountDeletionTimestampFamilyGenerator(name, deprecatedVersion string) generator.FamilyGenerator {
 	return *generator.NewFamilyGeneratorWithStability(
-		"kube_serviceaccount_deleted",
+		name,
 		"Unix deletion timestamp",
 		metric.Gauge,
 		basemetrics.ALPHA,
-		"",
+		deprecatedVersion,
 		wrapServiceAccountFunc(func(sa *v1.ServiceAccount) *metric.Family {
 			var ms []*metric.Metric
 

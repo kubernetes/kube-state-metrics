@@ -616,8 +616,15 @@ kube_customresource_uptime{customresource_group="myteam.io", customresource_kind
 
 If `path` (or `valueFrom`, if set) does not resolve, for example because the status field is not populated yet,
 no metric is produced for that value and no error is logged, unless `nilIsZero` is set, in which case the value is `0`.
-A value that cannot be converted to float64 is reported as an error. When `path` points to a map, entries that cannot
-be converted are skipped without an error, unless `valueFrom` names the entry's key.
+A value that cannot be converted to float64 is reported as an error. When `path` points to a map, two cases differ:
+
+* With both `valueFrom` and `labelFromKey` set, and the map not holding the key `valueFrom` names, the map is a map of
+  entries, for example one per pool: `valueFrom` is resolved in each entry, and a value that cannot be converted is
+  reported, as for a list.
+* Otherwise `path` points to an object, such as `metadata` or a status. Without `valueFrom` each of its fields is a
+  candidate value, and with it the value comes from the key it names. A value at that key that cannot be converted is
+  reported, but other fields that cannot be converted are skipped without an error, whether or not the object holds
+  the key. They can include labels and annotations, which anyone who can edit the object sets.
 
 ##### Type conversion and special handling
 
@@ -790,7 +797,8 @@ uptime{customresource_group="myteam.io", customresource_kind="Foo", customresour
 
 If a metric path resolves to a value that cannot be used, for example a Gauge value that cannot be converted to float64
 or a StateSet value that is not a string, an error will be logged. A path that does not resolve produces no error
-(and no metric, unless `nilIsZero` is set on a Gauge).
+(and no metric, unless `nilIsZero` is set on a Gauge), and neither do the entries of a map that a Gauge skips, as
+described under [Gauge](#gauge).
 For some resources, these errors may produce a lot of noise. The error log [verbosity][vlog] for a metric or resource can be set with `errorLogV` on
 the resource or metric:
 

@@ -32,6 +32,7 @@ import (
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/watch"
 	clientset "k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
@@ -1330,7 +1331,7 @@ func createPodOverheadMemoryBytesFamilyGenerator() generator.FamilyGenerator {
 }
 
 func createPodOwnerFamilyGenerator() generator.FamilyGenerator {
-	ownerLabelKeys := []string{"owner_kind", "owner_name", "owner_is_controller"}
+	ownerLabelKeys := []string{"owner_kind", "owner_name", "owner_api_version", "owner_api_group", "owner_is_controller"}
 
 	return *generator.NewFamilyGeneratorWithLabels(
 		"kube_pod_owner",
@@ -1340,14 +1341,13 @@ func createPodOwnerFamilyGenerator() generator.FamilyGenerator {
 		"",
 		wrapPodDefaultLabels(ownerLabelKeys),
 		wrapPodFunc(func(p *v1.Pod) *metric.Family {
-
 			owners := p.GetOwnerReferences()
 			if len(owners) == 0 {
 				return &metric.Family{
 					Metrics: []*metric.Metric{
 						{
 							LabelKeys:   ownerLabelKeys,
-							LabelValues: []string{"", "", ""},
+							LabelValues: []string{"", "", "", "", ""},
 							Value:       1,
 						},
 					},
@@ -1357,18 +1357,16 @@ func createPodOwnerFamilyGenerator() generator.FamilyGenerator {
 			ms := make([]*metric.Metric, len(owners))
 
 			for i, owner := range owners {
+				gv := schema.FromAPIVersionAndKind(owner.APIVersion, owner.Kind).GroupVersion()
+
+				isController := "false"
 				if owner.Controller != nil {
-					ms[i] = &metric.Metric{
-						LabelKeys:   ownerLabelKeys,
-						LabelValues: []string{owner.Kind, owner.Name, strconv.FormatBool(*owner.Controller)},
-						Value:       1,
-					}
-				} else {
-					ms[i] = &metric.Metric{
-						LabelKeys:   ownerLabelKeys,
-						LabelValues: []string{owner.Kind, owner.Name, "false"},
-						Value:       1,
-					}
+					isController = strconv.FormatBool(*owner.Controller)
+				}
+				ms[i] = &metric.Metric{
+					LabelKeys:   ownerLabelKeys,
+					LabelValues: []string{owner.Kind, owner.Name, gv.Version, gv.Group, isController},
+					Value:       1,
 				}
 			}
 

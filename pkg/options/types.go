@@ -264,6 +264,7 @@ func (l *LabelsAllowList) Set(value string) error {
 		if _, ok := m[name]; !ok {
 			m[name] = []string{}
 		}
+		before := len(m[name])
 		if strings.TrimSpace(labels) != "" {
 			for label := range strings.SplitSeq(labels, ",") {
 				label = strings.TrimSpace(label)
@@ -272,6 +273,10 @@ func (l *LabelsAllowList) Set(value string) error {
 				}
 				m[name] = append(m[name], label)
 			}
+		}
+		// A full wildcard only counts as the first entry, so labels that start with it go in front.
+		if added := m[name][before:]; len(added) > 0 && added[0] == LabelWildcard {
+			m[name] = slices.Concat(added, m[name][:before])
 		}
 		if after == "" {
 			break

@@ -548,6 +548,31 @@ func TestLabelsAllowListSetRepeated(t *testing.T) {
 			Wanted: LabelsAllowList{"pods": {"a"}},
 		},
 		{
+			Desc:   "full wildcard after a label",
+			Values: []string{"pods=[a]", "pods=[*]"},
+			Wanted: LabelsAllowList{"pods": {"*", "a"}},
+		},
+		{
+			Desc:   "full wildcard after a label in one value",
+			Values: []string{"pods=[a],pods=[*]"},
+			Wanted: LabelsAllowList{"pods": {"*", "a"}},
+		},
+		{
+			Desc:   "full wildcard with another label after a label",
+			Values: []string{"pods=[a]", "pods=[*,b]"},
+			Wanted: LabelsAllowList{"pods": {"*", "b", "a"}},
+		},
+		{
+			Desc:   "label after a full wildcard",
+			Values: []string{"pods=[*]", "pods=[a]"},
+			Wanted: LabelsAllowList{"pods": {"*", "a"}},
+		},
+		{
+			Desc:   "full wildcard that is not the first entry stays in place",
+			Values: []string{"pods=[a]", "pods=[b,*]"},
+			Wanted: LabelsAllowList{"pods": {"a", "b", "*"}},
+		},
+		{
 			Desc:   "[invalid] second value does not change the list",
 			Values: []string{"pods=[a]", "pods=[b],nodes"},
 			Wanted: LabelsAllowList{"pods": {"a"}},

@@ -241,8 +241,13 @@ type LabelsAllowList map[string][]string
 // Value is in the following format:
 // resource=[k8s-label-name,another-k8s-label],another-resource[k8s-label]
 // Example: pods=[app.kubernetes.io/component,app],resource=[blah]
+// Labels of a resource that is already in the list are added to it, so the flag can be repeated.
 func (l *LabelsAllowList) Set(value string) error {
+	// Work on a copy, so that an invalid value does not change the list.
 	m := make(map[string][]string, len(*l))
+	for name, labels := range *l {
+		m[name] = slices.Clone(labels)
+	}
 	for rest := value; rest != ""; {
 		name, after, ok := strings.Cut(rest, "=[")
 		if !ok {
@@ -256,7 +261,10 @@ func (l *LabelsAllowList) Set(value string) error {
 		if name == "" || strings.ContainsAny(name, "[],=") || strings.ContainsAny(labels, "[=") {
 			return errLabelsAllowListFormat
 		}
-		m[name] = []string{}
+		if _, ok := m[name]; !ok {
+			m[name] = []string{}
+		}
+		before := len(m[name])
 		if strings.TrimSpace(labels) != "" {
 			for label := range strings.SplitSeq(labels, ",") {
 				label = strings.TrimSpace(label)
@@ -265,6 +273,10 @@ func (l *LabelsAllowList) Set(value string) error {
 				}
 				m[name] = append(m[name], label)
 			}
+		}
+		// A full wildcard only counts as the first entry, so labels that start with it go in front.
+		if added := m[name][before:]; len(added) > 0 && added[0] == LabelWildcard {
+			m[name] = slices.Concat(added, m[name][:before])
 		}
 		if after == "" {
 			break
